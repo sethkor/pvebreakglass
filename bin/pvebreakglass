@@ -1,0 +1,849 @@
+#!/usr/bin/python3 -I
+"""pvebreakglass: break-glass root for Proxmox VE nodes.
+
+A 6-digit authenticator code (TOTP) buys a short-lived root SSH certificate, signed on a node by a CA kept in the
+cluster's own root-only store (/etc/pve/priv), tied to the client's address. Every certificate, wrong code and
+login made with one is logged and announced. Runs as root on every node; Python 3.11+ standard library only.
+
+  pvebreakglass enrol                    as root in a terminal (the node's web shell): a new authenticator secret
+  pvebreakglass install [--create-ca]    set this node up: the CA (created only with --create-ca, on one node,
+                                         once), sshd trusting it for root, key-only root, the login watcher
+  pvebreakglass status                   what is set up on this node, and the code state
+  pvebreakglass watch-root               follow sshd's journal, announce every certificate login (the unit)
+  pvebreakglass sign [--as NAME|--relay] only as an SSH forced command (root's authorized_keys): the client sends
+                                         `ping` or `sign <code> ssh-ed25519 <base64 key>` and gets the certificate
+
+Settings: /etc/pvebreakglass/config (KEY=VALUE; PVEBREAKGLASS_CONFIG names another file). See the README.
+"""
+
+import base64
+import contextlib
+import fcntl
+import hmac
+import ipaddress
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import syslog
+import tempfile
+import time
+import urllib.parse
+from dataclasses import dataclass
+
+VERSION = "0.1.0"
+CONFIG_FILE = "/etc/pvebreakglass/config"
+CONFIG_ENV = "PVEBREAKGLASS_CONFIG"   # from the process environment only: sshd passes a client none of its own
+BIN = "/usr/local/sbin/pvebreakglass"
+UNIT = "pvebreakglass-watch-root.service"
+CA_COMMENT = "pvebreakglass-ca"
+PRINCIPAL = "root"
+
+# Input shapes end in \Z, not $: in Python $ also matches just before a trailing newline, which would carry into the
+# certificate's key ID and the announcements.
+STEP = 30                                               # TOTP: RFC 6238, SHA-1, 6 digits, 30 s steps
+LOCK_WAIT = 20                                          # seconds a sign waits for the signing lock
+CODE = re.compile(r"^[0-9]{6}\Z")
+DIGITS = re.compile(r"^[0-9]+\Z")
+ED25519 = re.compile(r"^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")   # the base64 of an ed25519 public key
+CA_PUB = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}\Z")
+NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")          # who asked: --as NAME, or the name part of a relay's by=
+WHO = re.compile(r"^([a-z][a-z0-9_-]{0,31})@([0-9A-Fa-f.:]{2,45})\Z")
+
+# Every setting, with its default. CLIENT_NETS has none on purpose: which networks may ask is the site's decision.
+DEFAULTS = {
+    "CLIENT_NETS": "",                                  # required: networks a client may ask from (CIDR, , or space)
+    "CERT_MINUTES": "60",                               # certificate validity (it also starts 5 min back)
+    "MAX_FAILS": "5",                                   # wrong codes in FAIL_WINDOW that lock everything out
+    "FAIL_WINDOW": "900",                               # seconds
+    "PRIV_DIR": "/etc/pve/priv/pvebreakglass",          # CA, authenticator secret, shared state: root-only, pmxcfs
+    "STATE_DIR": "/var/lib/pvebreakglass",              # this node's copy of the state (used without quorum)
+    "LOCK_FILE": "/run/pvebreakglass/sign.lock",   # its directory: root's own, mode 700
+    "KEY_ID_PREFIX": "pvebreakglass",                   # certificate key ID: <prefix>:<who>@<address>:<serial>
+    "TOTP_ISSUER": "pvebreakglass",                     # the name the authenticator app shows
+    "ROOT_KEY_ONLY": "1",                               # install: root by key or certificate only, no passwords
+    "SSHD_DIR": "/etc/ssh",                             # for tests: leave these two on a real node
+    "UNIT_DIR": "/etc/systemd/system",
+    "NOTIFY_WEBHOOK_FILE": "",                          # a file holding a webhook URL: POST {"text": message}
+    "NOTIFY_COMMAND": "",                               # a command (absolute path, no shell) given the message on stdin
+}
+INTS = {"CERT_MINUTES": (1, 1440), "MAX_FAILS": (1, 100), "FAIL_WINDOW": (60, 86400)}
+PATHS = ("PRIV_DIR", "STATE_DIR", "LOCK_FILE", "SSHD_DIR", "UNIT_DIR")
+TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
+URL = re.compile(r"^https?://[^\s\"'\\]+\Z")
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Config:
+    client_nets: tuple
+    cert_minutes: int = 60
+    max_fails: int = 5
+    fail_window: int = 900
+    priv_dir: str = DEFAULTS["PRIV_DIR"]
+    state_dir: str = DEFAULTS["STATE_DIR"]
+    lock_file: str = DEFAULTS["LOCK_FILE"]
+    key_id_prefix: str = DEFAULTS["KEY_ID_PREFIX"]
+    totp_issuer: str = DEFAULTS["TOTP_ISSUER"]
+    root_key_only: bool = True
+    sshd_dir: str = DEFAULTS["SSHD_DIR"]
+    unit_dir: str = DEFAULTS["UNIT_DIR"]
+    notify_webhook_file: str = ""
+    notify_command: tuple = ()
+
+    @property
+    def ca(self):
+        return f"{self.priv_dir}/ca"
+
+    @property
+    def totp_file(self):
+        return f"{self.priv_dir}/totp"
+
+    @property
+    def shared_state(self):
+        return f"{self.priv_dir}/totp-state"
+
+    @property
+    def local_state(self):
+        return f"{self.state_dir}/totp-state"
+
+
+def parse_config(text, where="config"):
+    """KEY=VALUE lines (# comments, optional quotes around the value); unknown keys are refused, so a typo can't
+    silently leave a default in place. Raises ConfigError."""
+    vals = dict(DEFAULTS)
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([A-Z_]+)=(.*)\Z", line)
+        if not m:
+            raise ConfigError(f"{where}, line {n}: not KEY=VALUE")
+        k, v = m.group(1), m.group(2).strip()
+        if k not in DEFAULTS:
+            raise ConfigError(f"{where}, line {n}: unknown setting {k}")
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        vals[k] = v
+    nets = []
+    for t in re.split(r"[\s,]+", vals["CLIENT_NETS"].strip()):
+        if not t:
+            continue
+        try:
+            net = ipaddress.ip_network(t)
+        except ValueError as e:
+            raise ConfigError(f"{where}: CLIENT_NETS: {e}") from None
+        if net.prefixlen == 0:
+            raise ConfigError(f"{where}: CLIENT_NETS: {net} is every address; name the client networks")
+        nets.append(net)
+    if not nets:
+        raise ConfigError(f"{where}: CLIENT_NETS is required (the networks clients may ask from, e.g. 192.0.2.0/24)")
+    ints = {}
+    for k, (lo, hi) in INTS.items():
+        if not re.match(r"^[0-9]{1,6}\Z", vals[k]) or not lo <= int(vals[k]) <= hi:
+            raise ConfigError(f"{where}: {k} must be a whole number from {lo} to {hi}, not {vals[k]!r}")
+        ints[k] = int(vals[k])
+    for k in PATHS:
+        if not vals[k].startswith("/") or any(c.isspace() for c in vals[k]):
+            raise ConfigError(f"{where}: {k} must be an absolute path without spaces")
+    for k in ("KEY_ID_PREFIX", "TOTP_ISSUER"):
+        if not TOKEN.match(vals[k]):
+            raise ConfigError(f"{where}: {k} may hold letters, digits, . _ and - only (at most 32)")
+    if vals["ROOT_KEY_ONLY"] not in ("0", "1"):
+        raise ConfigError(f"{where}: ROOT_KEY_ONLY must be 0 or 1")
+    wf = vals["NOTIFY_WEBHOOK_FILE"]
+    if wf and not wf.startswith("/"):
+        raise ConfigError(f"{where}: NOTIFY_WEBHOOK_FILE must be an absolute path")
+    try:
+        cmd = tuple(shlex.split(vals["NOTIFY_COMMAND"]))
+    except ValueError as e:
+        raise ConfigError(f"{where}: NOTIFY_COMMAND: {e}") from None
+    if cmd and not cmd[0].startswith("/"):
+        raise ConfigError(f"{where}: NOTIFY_COMMAND must start with an absolute path (it runs as root, no shell)")
+    return Config(client_nets=tuple(nets), cert_minutes=ints["CERT_MINUTES"], max_fails=ints["MAX_FAILS"],
+                  fail_window=ints["FAIL_WINDOW"], priv_dir=vals["PRIV_DIR"].rstrip("/"),
+                  state_dir=vals["STATE_DIR"].rstrip("/"), lock_file=vals["LOCK_FILE"],
+                  key_id_prefix=vals["KEY_ID_PREFIX"], totp_issuer=vals["TOTP_ISSUER"],
+                  root_key_only=vals["ROOT_KEY_ONLY"] == "1", sshd_dir=vals["SSHD_DIR"].rstrip("/"),
+                  unit_dir=vals["UNIT_DIR"].rstrip("/"), notify_webhook_file=wf, notify_command=cmd)
+
+
+def load_config(path=None):
+    """The config file; as root it must be root's and writable by no one else (it decides who may get root)."""
+    path = path or os.environ.get(CONFIG_ENV) or CONFIG_FILE
+    try:
+        with open(path) as f:
+            st = os.fstat(f.fileno())
+            text = f.read()
+    except OSError as e:
+        raise ConfigError(f"can't read {path} ({e.strerror}): CLIENT_NETS must be set there") from None
+    if os.geteuid() == 0 and (st.st_uid != 0 or st.st_mode & 0o022):
+        raise ConfigError(f"{path} must be owned by root and writable by root only")
+    return parse_config(text, path)
+
+
+# --- TOTP and the code state ---------------------------------------------------------------------------------------
+
+def totp(secret, counter):
+    """RFC 6238 code (SHA-1, 6 digits) for a base32 secret at time step `counter`."""
+    h = hmac.new(base64.b32decode(secret), struct.pack(">Q", counter), "sha1").digest()
+    o = h[-1] & 15
+    return f"{(struct.unpack('>I', h[o:o + 4])[0] & 0x7fffffff) % 1000000:06d}"
+
+
+def code_counter(secret, code, after, now=None):
+    """The time step (now ±1, for clock drift) whose code this is, if later than `after`; else None."""
+    now = int(time.time() if now is None else now) // STEP
+    for c in (now - 1, now, now + 1):
+        if c > after and hmac.compare_digest(totp(secret, c), code):
+            return c
+    return None
+
+
+def load_state(cfg, now=None):
+    """Last used time step and recent wrong codes: the later/union of the shared and the local copy. Wrong codes
+    from before the last enrolment ("since") don't count, whichever node recorded them."""
+    now = time.time() if now is None else now
+    st = {"last": 0, "fails": [], "since": 0}
+    for f in (cfg.shared_state, cfg.local_state):
+        try:
+            with open(f) as fh:
+                d = json.load(fh)
+            st["last"] = max(st["last"], int(d.get("last", 0)))
+            since = float(d.get("since", 0))
+            if since <= now:   # a since in the future (a fast clock enrolled) is ignored: capping it at now would hide
+                st["since"] = max(st["since"], since)   # every wrong code until real time caught up
+            st["fails"] = sorted(set(st["fails"]) | {float(x) for x in d.get("fails", [])})
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    st["fails"] = [t for t in st["fails"] if t > max(now - cfg.fail_window, st["since"])]
+    return st
+
+
+def write_private(path, data):
+    """Write in place (pmxcfs has no rename across its directories), root-only, never through a link."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with open(fd, "w") as f:
+        os.fchmod(fd, 0o600)
+        f.write(data)
+
+
+# --- one invocation: who asked, logging, notification ---------------------------------------------------------------
+
+def _clean(v):
+    v = "".join(c if c.isprintable() and not c.isspace() and c not in "\\\"'=" else "_" for c in str(v))
+    return (v[:300] + "...") if len(v) > 300 else (v or "-")
+
+
+def markup_escape(t):
+    """No mentions, links or formatting from anything a caller chose."""
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("`", "'")
+
+
+def send_webhook(path, msg):
+    """POST {"text": msg} to the URL in `path`: "ok", "none" (no usable URL there) or "failed"."""
+    try:
+        with open(path) as f:
+            url = next((ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")), "")
+    except OSError:
+        url = ""
+    if not URL.match(url):
+        return "none"
+
+    def q(s):
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+    # Given to curl on stdin (-K -), so the URL (often a secret) isn't in an argument list other users can see.
+    cfg = (f'url = "{q(url)}"\nheader = "Content-Type: application/json"\n'
+           f'data-raw = "{q(json.dumps({"text": msg}))}"\n')
+    try:
+        ok = subprocess.run(["curl", "-fsS", "-m", "20", "-o", "/dev/null", "-K", "-"], input=cfg, text=True,
+                            capture_output=True, timeout=30, check=False).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        ok = False
+    return "ok" if ok else "failed"
+
+
+class Run:
+    """One invocation: the config, who asked (`<name>@<address>`, or a fixed word), and the connection it came on."""
+
+    def __init__(self, cfg, who="?", client="local"):
+        self.cfg, self.who, self.client = cfg, who, client
+
+    def log(self, prio, msg):
+        """One audit line: the message's first word ("run:", "refused:", "notify:"...) is the event. Never raises."""
+        try:
+            kind, _, rest = msg.partition(": ")
+            event, detail = (kind, rest) if rest and kind.isalpha() else ("note", msg)
+            d = "".join(c if c.isprintable() else "_" for c in detail)[:500].replace("\\", "\\\\").replace('"', '\\"')
+            syslog.syslog(prio, f'event={_clean(event)} from={_clean(self.client)} by={_clean(self.who)} '
+                                f'detail="{d}"')
+        except Exception:   # noqa: BLE001, S110 - logging must never stop a refusal or a certificate
+            pass
+
+    def refuse(self, msg):
+        self.log(syslog.LOG_WARNING, f"refused: {msg}")
+        sys.exit(f"pvebreakglass: {msg}")
+
+    def post(self, icon, text):
+        """Log, then announce through the webhook and/or the command. Detective, not a gate: a failure is logged
+        and never stops what it announces."""
+        msg = f"{icon} pvebreakglass ({os.uname().nodename}): {self.who}: {text}"
+        self.log(syslog.LOG_NOTICE, "notify: " + msg)
+        cfg, sent = self.cfg, False
+        if cfg.notify_webhook_file:
+            r = send_webhook(cfg.notify_webhook_file, markup_escape(msg))
+            sent = True
+            if r != "ok":
+                self.log(syslog.LOG_WARNING, f"webhook post {r} ({cfg.notify_webhook_file})")
+        if cfg.notify_command:
+            sent = True
+            try:
+                rc = subprocess.run(list(cfg.notify_command), input=msg, text=True, capture_output=True,
+                                    timeout=30, check=False).returncode
+            except (subprocess.TimeoutExpired, OSError) as e:
+                rc = str(e)
+            if rc != 0:
+                self.log(syslog.LOG_WARNING, f"notify command failed ({rc})")
+        if not sent:
+            self.log(syslog.LOG_WARNING, "no NOTIFY_WEBHOOK_FILE or NOTIFY_COMMAND set: logged only")
+
+    def save_state(self, st):
+        """Both copies; the local one must succeed (else a code could be used twice), the shared one may not."""
+        data = json.dumps(st)
+        os.makedirs(self.cfg.state_dir, mode=0o700, exist_ok=True)
+        os.chmod(self.cfg.state_dir, 0o700)
+        tmp = f"{self.cfg.local_state}.tmp"   # an ordinary filesystem: write and rename, so a crash can't leave
+        write_private(tmp, data)                # half a file (the only replay and lockout record without quorum)
+        os.replace(tmp, self.cfg.local_state)
+        try:
+            write_private(self.cfg.shared_state, data)
+        except OSError as e:
+            self.log(syslog.LOG_WARNING, f"shared code state not written ({e.strerror}): no quorum? kept locally")
+
+    def totp_secret(self):
+        try:
+            with open(self.cfg.totp_file) as f:
+                secret = f.read().strip()
+        except OSError:
+            self.refuse("no authenticator enrolled: run `pvebreakglass enrol` as root in a node's web shell")
+        try:   # fail closed: an empty or broken secret would make codes anyone can compute (HMAC with an empty key)
+            if len(base64.b32decode(secret)) < 10:
+                raise ValueError("too short")
+        except ValueError:
+            self.refuse("the authenticator secret is empty or not valid: run `pvebreakglass enrol` again")
+        return secret
+
+    @contextlib.contextmanager
+    def sign_lock(self):
+        """The signing lock, in a directory that is root's own, mode 700 (made here if missing), so no other user can
+        open the lock file at all, whatever its own mode: nothing is ever replaced or unlinked, so every request
+        locks the same file. A bounded wait: a stuck holder refuses this request (its code not spent) rather than
+        hang it."""
+        path = self.cfg.lock_file
+        d = os.path.dirname(path) or "."
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(d, 0o700)
+        st = os.lstat(d)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            self.refuse(f"{d} (LOCK_FILE's directory) must be a directory of root's own, mode 700, not a link: "
+                        "this code wasn't used")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            deadline = time.monotonic() + LOCK_WAIT
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        self.refuse(f"another request has held the signing lock for over {LOCK_WAIT} s (fuser -v "
+                                    f"{path}): try another node; this code wasn't used")
+                    time.sleep(0.2)
+            yield fd
+        finally:
+            os.close(fd)
+
+    def check_code(self, code, what, secret=None):
+        """The 6-digit authenticator code for `what`, or refuse. Each code works once (and no older one after it),
+        and wrong ones count towards the lockout (MAX_FAILS in FAIL_WINDOW), each announced. While locked out,
+        everything is refused, a correct code too, without counting or announcing it."""
+        cfg = self.cfg
+        secret = secret or self.totp_secret()
+        with self.sign_lock():
+            st = load_state(cfg)
+            if len(st["fails"]) >= cfg.max_fails:
+                self.refuse(f"{cfg.max_fails} wrong codes in {cfg.fail_window // 60} min: no certificates until "
+                            f"{time.strftime('%H:%M', time.localtime(min(st['fails']) + cfg.fail_window))}")
+            c = code_counter(secret, code, st["last"])
+            if c is None:
+                st["fails"].append(time.time())
+                self.save_state(st)
+                if len(st["fails"]) >= cfg.max_fails:
+                    self.post("\U0001F6A8", f"{what}: wrong code ({cfg.max_fails} in {cfg.fail_window // 60} min): "
+                                            f"all certificates refused for {cfg.fail_window // 60} min")
+                else:
+                    self.post("⛔", f"{what}: wrong or reused code ({len(st['fails'])}/{cfg.max_fails})")
+                self.refuse("wrong or already used code")
+            st["last"], st["fails"] = c, []   # "since" carried over
+            self.save_state(st)
+
+
+# --- signing ---------------------------------------------------------------------------------------------------------
+
+def client_address(cfg, who):
+    """The address in `<name>@<address>`, if it's inside CLIENT_NETS; else an error message (str)."""
+    m = WHO.match(who or "")
+    if not m:
+        return f"no client address in {who!r}: the certificate is tied to it"
+    try:
+        ip = ipaddress.ip_address(m.group(2))
+    except ValueError:
+        return f"no client address in {who!r}: the certificate is tied to it"
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if not any(ip.version == net.version and ip in net for net in cfg.client_nets):
+        return f"{ip} is outside {' or '.join(map(str, cfg.client_nets))}"
+    return ip
+
+
+def cert_args(cfg, kid, serial, ip, pub):
+    """ssh-keygen's arguments for the root certificate: principal root, from 5 min back to CERT_MINUTES ahead, no
+    forwarding of any kind and no user rc (clear, then permit-pty only), usable from the one address only."""
+    return ["ssh-keygen", "-q", "-s", cfg.ca, "-I", kid, "-n", PRINCIPAL, "-z", str(serial),
+            "-V", f"-5m:+{cfg.cert_minutes}m", "-O", "clear", "-O", "permit-pty",
+            "-O", f"source-address={ip}/{ip.max_prefixlen}", pub]
+
+
+def sign(r, rest):
+    cfg = r.cfg
+    if len(rest) != 3 or rest[1] != "ssh-ed25519":
+        r.refuse("usage: sign <6-digit code> ssh-ed25519 <base64 key>")
+    code, key = rest[0], rest[2]
+    if not CODE.match(code):
+        r.refuse("the code is 6 digits")
+    if not ED25519.match(key):
+        r.refuse("not an ed25519 public key")
+    ip = client_address(cfg, r.who)
+    if isinstance(ip, str):
+        r.refuse(ip)
+    secret = r.totp_secret()
+    if not os.path.exists(cfg.ca):
+        r.refuse("no CA key: run `pvebreakglass install --create-ca` on one node")
+    r.check_code(code, "root certificate", secret)
+    serial = int(time.time())
+    kid = f"{cfg.key_id_prefix}:{r.who}:{serial}"
+    d = tempfile.mkdtemp(prefix="pvebreakglass-sign-")
+    try:
+        with open(f"{d}/k.pub", "w") as f:
+            f.write(f"ssh-ed25519 {key} break-glass\n")
+        p = subprocess.run(cert_args(cfg, kid, serial, ip, f"{d}/k.pub"), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30, check=False)
+        if p.returncode != 0:
+            r.post("❌", f"root certificate: signing failed ({p.stderr.strip()[:200]})")
+            sys.exit("pvebreakglass: signing failed")
+        with open(f"{d}/k-cert.pub") as f:
+            cert = f.read()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    until = time.strftime("%H:%M", time.localtime(serial + cfg.cert_minutes * 60))
+    r.post("\U0001F513", f"root certificate issued, valid until {until}, from {ip} only (serial {serial}); "
+                         "each login with it is announced")
+    sys.stdout.write(cert)
+
+
+def serve(opts, env=None):
+    """`pvebreakglass sign [--as NAME | --relay]`, the forced command in root's authorized_keys. Those options are
+    the administrator's (the authorized_keys line); the client's words are in SSH_ORIGINAL_COMMAND.
+
+      --as NAME  a client's own key (the default name: client): the address is the connection's (SSH_CONNECTION)
+      --relay    a relay's key: the client's words start with by=<name>@<address>, which is trusted as given, so
+                 such a key must be limited to the relay (from= in its line)"""
+    env = os.environ if env is None else env
+    client = env.get("SSH_CONNECTION", "local").split(" ")[0]
+    r = Run(None, "?", client)
+    if opts == ["--relay"]:
+        relay, name = True, None
+    elif opts[:1] == ["--as"] and len(opts) == 2 and NAME.match(opts[1]):
+        relay, name = False, opts[1]
+    elif not opts:
+        relay, name = False, "client"
+    else:
+        r.refuse(f"bad forced command options {shlex.join(opts)} (--as NAME or --relay)")
+    if "SSH_CONNECTION" not in env:
+        r.refuse("`sign` runs only as an SSH forced command (root's authorized_keys)")
+    if not env.get("SSH_ORIGINAL_COMMAND", "").strip():
+        r.refuse("no command: this key only takes `ping` or `sign <code> ssh-ed25519 <key>`")
+    try:
+        r.cfg = load_config(CONFIG_FILE)   # never the environment's choice: AcceptEnv could let a client set it
+    except ConfigError as e:
+        r.refuse(str(e))
+    try:
+        args = shlex.split(env["SSH_ORIGINAL_COMMAND"])
+    except ValueError as e:
+        r.refuse(f"can't parse command: {e}")
+    if relay:
+        if not (args[:1] and args[0].startswith("by=") and WHO.match(args[0][3:])):
+            r.refuse("a relay's command starts with by=<name>@<client address>")
+        r.who, args = args[0][3:], args[1:]
+    else:
+        if args[:1] and args[0].startswith("by="):
+            r.refuse("by= is accepted only from a relay's key (sign --relay)")
+        r.who = f"{name}@{client}"
+    # any 6-digit word is masked, whatever the command: a typo or a malformed relay request mustn't put an unspent
+    # code in the journal, which more than root can read
+    shown = ["******" if DIGITS.match(a) else a for a in args]   # "123 456", as apps show a code, too
+    r.log(syslog.LOG_NOTICE, "run: " + shlex.join(shown))
+    if args == ["ping"]:
+        print(f"{os.uname().nodename} ok, pvebreakglass {VERSION}")
+    elif args[:1] == ["sign"]:
+        sign(r, args[1:])
+    else:
+        r.refuse("commands: ping, sign <6-digit code> ssh-ed25519 <base64 key>")
+
+
+# --- enrol, watch-root, status ---------------------------------------------------------------------------------------
+
+def enrol(cfg):
+    """As root in a terminal: a new authenticator secret, confirmed with a code from the app before it's saved.
+    Replacing one needs typing 'replace'. Saving resets the state, so older wrong codes stop counting everywhere."""
+    r = Run(cfg, "enrol")
+    if os.geteuid() != 0 or not sys.stdin.isatty():
+        sys.exit("pvebreakglass enrol: run it as root in a terminal (the node's web shell)")
+    if os.path.exists(cfg.totp_file) and \
+            input("An authenticator is already enrolled. Type 'replace' to replace it: ").strip() != "replace":
+        sys.exit("not changed")
+    secret = base64.b32encode(os.urandom(20)).decode()
+    q = urllib.parse.quote
+    uri = (f"otpauth://totp/{q(cfg.totp_issuer)}:root?secret={secret}&issuer={q(cfg.totp_issuer)}"
+           "&algorithm=SHA1&digits=6&period=30")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ansiutf8"], input=uri, text=True, check=False)
+    else:
+        print("(no qrencode here: `apt install qrencode` for a QR code, or add the key by hand)")
+    print(f"Add it to your authenticator: account {cfg.totp_issuer}:root, key {secret} (time-based, 6 digits, 30 s)")
+    for _ in range(3):
+        c = code_counter(secret, input("Code from the app: ").strip(), 0)
+        if c is not None:
+            break
+        print("That isn't the current code; try again.")
+    else:
+        sys.exit("not saved: no matching code")
+    os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
+    replaced = os.path.exists(cfg.totp_file)
+    write_private(cfg.totp_file, secret + "\n")
+    r.save_state({"last": c, "fails": [], "since": time.time()})
+    subprocess.run(["clear"], check=False)
+    r.post("\U0001F511", "break-glass authenticator " + ("replaced: the old one no longer works" if replaced
+                                                         else "enrolled"))
+    print("Saved. Root certificates now need a code from this authenticator.")
+
+
+def login_pattern(cfg):
+    """sshd's own line for a login with one of these certificates, matched from its start (re.match): a user name
+    that sshd logs as root ("Invalid user ...") can't make one. Groups: user (root only: the only principal these
+    certificates carry), address, key ID, serial, CA fingerprint."""
+    return re.compile(r"Accepted publickey for (root) from (\S+) port \d+ ssh2: \S+-CERT SHA256:\S+ ID ("
+                      + re.escape(cfg.key_id_prefix) + r":\S+) \(serial (\d+)\) CA \S+ (SHA256:\S+)\Z")
+
+
+def ca_fingerprint(cfg):
+    """The fingerprint of the CA sshd trusts here (its local copy, which works without pmxcfs), as sshd logs it,
+    or None."""
+    try:
+        fp = _run(["ssh-keygen", "-lf", f"{cfg.sshd_dir}/pvebreakglass-ca.pub"]).stdout.split()
+    except OSError:
+        return None
+    return fp[1] if len(fp) > 1 and fp[1].startswith("SHA256:") else None
+
+
+def watch_root(cfg):
+    """Every login made with one of these certificates, announced. sshd's journal has each one too (key ID).
+    Only root's sshd lines (_UID=0: a local user can name a process sshd-session, but can't log as root), only a
+    whole line that is a certificate login for root. Always announced: a CA other than the one sshd trusts here
+    (or one that can't be read) is named in the announcement, never a reason to stay quiet."""
+    r = Run(cfg, "sshd")
+    pat = login_pattern(cfg)
+    ca = ca_fingerprint(cfg)
+    p = subprocess.Popen(["journalctl", "-f", "-n", "0", "-o", "cat", "_UID=0", "_COMM=sshd-session", "_COMM=sshd"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        m = pat.match(line.rstrip("\n"))
+        if not m:
+            continue
+        if m.group(5) != ca:
+            ca = ca_fingerprint(cfg)   # the CA may have been rotated since the watcher started
+        note = "" if m.group(5) == ca else f" (signed by {m.group(5)}, not the CA this node trusts: check sshd's " \
+            "TrustedUserCAKeys)" if ca else f" (signed by {m.group(5)}; this node's CA couldn't be read)"
+        r.post("\U0001F511", f"login as {m.group(1)} from {m.group(2)} with break-glass certificate {m.group(3)}"
+                              + note)
+    sys.exit(f"journalctl ended ({p.wait()})")
+
+
+def _run(cmd, **kw):
+    """subprocess.run with captured text output (replaced in the tests)."""
+    return subprocess.run(cmd, stdin=kw.pop("stdin", subprocess.DEVNULL), capture_output=True, text=True,
+                          timeout=kw.pop("timeout", 60), check=False, **kw)
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def status(cfg):
+    print(f"pvebreakglass {VERSION} on {os.uname().nodename}")
+    print(f"clients: {' '.join(map(str, cfg.client_nets))}; certificates {cfg.cert_minutes} min; lockout "
+          f"{cfg.max_fails} wrong codes in {cfg.fail_window // 60} min")
+    print("authenticator: " + ("enrolled" if os.path.exists(cfg.totp_file) else "NOT enrolled (pvebreakglass enrol)"))
+    pub = (_read(cfg.ca + ".pub") or "").split()[:2]
+    if pub:
+        fp = _run(["ssh-keygen", "-lf", cfg.ca + ".pub"]).stdout.split()
+        print(f"CA: {fp[1] if len(fp) > 1 else '?'}")
+    else:
+        print("CA: none (pvebreakglass install --create-ca, on one node)")
+    trusted = (_read(f"{cfg.sshd_dir}/pvebreakglass-ca.pub") or "").split()[:2]
+    print("sshd trust: " + ("this CA" if pub and trusted == pub else "a DIFFERENT key (run install)" if trusted
+                            else "not installed (run install)"))
+    print("watcher: " + (_run(["systemctl", "is-active", UNIT]).stdout.strip() or "?"))
+    st = load_state(cfg)
+    last = time.strftime("%Y-%m-%d %H:%M", time.localtime(st["last"] * STEP)) if st["last"] else "never"
+    print(f"last code used: {last}; wrong codes in the window: {len(st['fails'])}/{cfg.max_fails}")
+    if len(st["fails"]) >= cfg.max_fails:
+        print("LOCKED OUT until " + time.strftime("%H:%M", time.localtime(min(st["fails"]) + cfg.fail_window)))
+
+
+# --- install: the CA, sshd, the watcher ------------------------------------------------------------------------------
+
+class SetupError(Exception):
+    pass
+
+
+def ensure_ca(cfg, create):
+    """The CA's public key ("ssh-ed25519 <base64>"); the pair is made only with create (one node, once)."""
+    ca = cfg.ca
+    if not (os.path.exists(ca) and os.path.getsize(ca) > 0):
+        if not create:
+            raise SetupError(f"no CA in {ca}: run `pvebreakglass install --create-ca` on one node first (once)")
+        os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
+        for f in (ca, ca + ".pub"):
+            if os.path.lexists(f):
+                os.unlink(f)
+        if _run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", CA_COMMENT, "-f", ca]).returncode != 0:
+            raise SetupError("ssh-keygen couldn't make the CA")
+        print(f"new SSH CA created in {ca}")
+    pub = " ".join((_read(ca + ".pub") or "").split()[:2])
+    if not pub:
+        p = _run(["ssh-keygen", "-y", "-f", ca])
+        pub = " ".join(p.stdout.split()[:2])
+        if p.returncode == 0 and CA_PUB.match(pub):
+            write_private(ca + ".pub", f"{pub} {CA_COMMENT}\n")
+    if not CA_PUB.match(pub):
+        raise SetupError(f"{ca}.pub isn't an ed25519 public key")
+    return pub
+
+
+def sshd_files(cfg, ca_pub):
+    """{path: wanted content, or None for no file}. The key-only drop-in is 00- so sshd reads it first: it keeps the
+    first value it reads, and Debian's sshd_config includes the drop-ins before its own settings."""
+    pub = f"{cfg.sshd_dir}/pvebreakglass-ca.pub"
+    key_only = ("# Managed by pvebreakglass install: root by key or certificate only, no passwords for anyone\n"
+                "PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n")
+    return {
+        pub: f"{ca_pub} {CA_COMMENT}\n",
+        f"{cfg.sshd_dir}/sshd_config.d/pvebreakglass-ca.conf":
+            f"# Managed by pvebreakglass install: root may log in with a short-lived break-glass certificate\n"
+            f"TrustedUserCAKeys {pub}\n",
+        f"{cfg.sshd_dir}/sshd_config.d/00-pvebreakglass-key-only.conf": key_only if cfg.root_key_only else None,
+    }
+
+
+ROOT_BY_KEY = {"permitrootlogin without-password", "permitrootlogin prohibit-password", "permitrootlogin yes"}
+STRICTER = ("no", "forced-commands-only")   # PermitRootLogin values the key-only drop-in would widen
+
+
+def node_addresses():
+    """This node's global IPv4 addresses."""
+    p = _run(["ip", "-4", "-o", "addr", "show", "scope", "global"])
+    out = []
+    for line in p.stdout.splitlines() if p.returncode == 0 else []:
+        f = line.split()
+        if len(f) > 3 and f[2] == "inet":
+            out.append(f[3].split("/")[0])
+    return out
+
+
+def check_addresses(cfg):
+    """Where sshd's effective settings are read from: loopback, one address in each CLIENT_NETS network and each of
+    this node's IPv4 addresses, so a Match Address block for those shows too (one for another address doesn't)."""
+    return ["127.0.0.1"] + [str(n[1] if n.num_addresses > 1 else n[0]) for n in cfg.client_nets] + node_addresses()
+
+
+def effective(a):
+    """sshd's effective settings for a root login from address `a`, from the files on disk; None if sshd -T fails."""
+    p = _run(["sshd", "-T", "-C", f"user=root,host=pvebreakglass,addr={a}"])
+    return set(p.stdout.splitlines()) if p.returncode == 0 else None
+
+
+def widened(cfg):
+    """Before the key-only drop-in goes in: an address where root login is stricter now than the drop-in's
+    prohibit-password, which it would silently widen (sshd keeps the first value, and the drop-in is read first),
+    as (address, value); or None."""
+    for a in check_addresses(cfg):
+        t = effective(a) or set()
+        for v in STRICTER:
+            if f"permitrootlogin {v}" in t:
+                return a, v
+    return None
+
+
+def effective_ok(cfg, pub_path):
+    """sshd's effective settings for a root login (read before a reload) at every check address: the CA trusted,
+    root allowed by key at all (a certificate carries no forced command, so no and forced-commands-only refuse it),
+    and with ROOT_KEY_ONLY, key-only with passwords off. Returns an error message, or None."""
+    for a in check_addresses(cfg):
+        t = effective(a)
+        if t is None:
+            return f"sshd -T failed for {a}"
+        if f"trustedusercakeys {pub_path}" not in t:
+            return f"another setting overrides TrustedUserCAKeys for {a}"
+        if not t & ROOT_BY_KEY:
+            return f"root can't log in by key from {a} (PermitRootLogin), so every certificate would be refused"
+        if cfg.root_key_only:
+            if not t & {"permitrootlogin without-password", "permitrootlogin prohibit-password"}:
+                return f"root login not key-only for {a}"
+            if "passwordauthentication no" not in t:
+                return f"password logins still on for {a}"
+            if "kbdinteractiveauthentication no" not in t:
+                return f"keyboard-interactive still on for {a}"
+    return None
+
+
+def install_sshd(cfg, ca_pub):
+    """Write the CA and drop-ins if they differ, check `sshd -t`, the effective settings, the reload and that sshd
+    answers after it; on any failure put the previous files back and reload. A reload keeps existing sessions, and
+    root's authorized_keys isn't touched, so key logins work whatever happens here. Returns what it did."""
+    want = sshd_files(cfg, ca_pub)
+    pub_path = next(iter(want))
+    if all(_read(p) == w for p, w in want.items()):
+        err = effective_ok(cfg, pub_path)
+        if err:
+            raise SetupError(f"sshd files in place, but {err}: sshd unchanged")
+        return "sshd unchanged"
+    old = {p: _read(p) for p in want}
+    key_only = f"{cfg.sshd_dir}/sshd_config.d/00-pvebreakglass-key-only.conf"
+    if want[key_only] is not None and old[key_only] != want[key_only]:
+        w = widened(cfg)
+        if w:
+            raise SetupError(f"PermitRootLogin is {w[1]} for {w[0]} now, and ROOT_KEY_ONLY's drop-in would widen it to "
+                             "prohibit-password for every address and every key in root's authorized_keys: nothing "
+                             "changed. Set ROOT_KEY_ONLY=0 and allow root key logins where break-glass needs them "
+                             "yourself (a Match Address block), then run install again")
+
+    def restore(why):
+        for p, content in old.items():
+            if content is None:
+                if os.path.lexists(p):
+                    os.unlink(p)
+            else:
+                with open(p, "w") as f:
+                    f.write(content)
+        _run(["systemctl", "reload", "ssh"])
+        raise SetupError(f"{why}: put back the previous sshd files")
+
+    try:
+        for p, w in want.items():
+            if w is None:
+                if os.path.lexists(p):
+                    os.unlink(p)
+                continue
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p + ".new", "w") as f:
+                f.write(w)
+            os.chmod(p + ".new", 0o644)
+            os.replace(p + ".new", p)
+        if _run(["sshd", "-t"]).returncode != 0:
+            restore("sshd -t failed with the new files")
+        err = effective_ok(cfg, pub_path)
+        if err:
+            restore(err)
+        if _run(["systemctl", "reload", "ssh"]).returncode != 0:
+            restore("sshd reload failed")
+        time.sleep(1)
+        if not any(_run(["ssh-keyscan", "-T", "5", a]).stdout.strip() for a in ["127.0.0.1"] + node_addresses()):
+            restore("sshd not answering after the reload (tried loopback and this node's addresses)")
+    except SetupError:
+        raise
+    except (OSError, subprocess.SubprocessError) as e:   # a missing tool, a timeout, a failed write
+        restore(f"{type(e).__name__}: {e}")
+    return "sshd trusts the CA" + (", root SSH key-only" if cfg.root_key_only else ", key-only drop-in removed")
+
+
+def unit_text():
+    return ("[Unit]\nDescription=pvebreakglass: announce root logins made with a break-glass certificate\n"
+            "After=network-online.target\n\n[Service]\n"
+            f"ExecStart={BIN} watch-root\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=multi-user.target\n")
+
+
+def install(cfg, opts):
+    if opts not in ([], ["--create-ca"]):
+        sys.exit("usage: pvebreakglass install [--create-ca]")
+    if not os.path.exists(BIN):
+        raise SetupError(f"copy bin/pvebreakglass to {BIN} first (the unit and the forced command run it there)")
+    ca_pub = ensure_ca(cfg, opts == ["--create-ca"])
+    done = install_sshd(cfg, ca_pub)
+    os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
+    u = f"{cfg.unit_dir}/{UNIT}"
+    if _read(u) != unit_text():
+        with open(u, "w") as f:
+            f.write(unit_text())
+        _run(["systemctl", "daemon-reload"])
+    _run(["systemctl", "enable", "-q", UNIT])
+    if _run(["systemctl", "restart", UNIT]).returncode != 0:   # it may run a new pvebreakglass now
+        raise SetupError(f"{done}, but {UNIT} didn't start (systemctl status {UNIT})")
+    fp = _run(["ssh-keygen", "-lf", cfg.ca + ".pub"]).stdout.split()
+    print(f"{os.uname().nodename}: {done}; CA {fp[1] if len(fp) > 1 else '?'}; {UNIT} running")
+
+
+USAGE = "usage: pvebreakglass enrol | install [--create-ca] | status | watch-root | sign [--as NAME | --relay]"
+
+
+def main(argv):
+    syslog.openlog("pvebreakglass", 0, syslog.LOG_AUTH)
+    cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if cmd == "sign":
+        return serve(rest)
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if cmd not in ("enrol", "enroll", "install", "status", "watch-root") or (rest and cmd != "install"):
+        sys.exit(USAGE)
+    if os.geteuid() != 0:
+        sys.exit(f"pvebreakglass {cmd}: run it as root")
+    try:
+        cfg = load_config()
+        if cmd in ("enrol", "enroll"):
+            enrol(cfg)
+        elif cmd == "watch-root":
+            watch_root(cfg)
+        elif cmd == "status":
+            status(cfg)
+        else:
+            install(cfg, rest)
+    except (ConfigError, SetupError) as e:
+        sys.exit(f"pvebreakglass {cmd}: {e}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

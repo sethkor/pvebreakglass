@@ -1,0 +1,30 @@
+name: Feature request
+description: Ask for a change to how pvebreakglass works (for vulnerabilities, see SECURITY.md, never an issue)
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        pvebreakglass hands out root, so it stays small: a change that widens access, loosens a check or adds a
+        dependency needs a strong reason. Sponsoring doesn't change the order. Don't paste addresses, keys or anything
+        else from your cluster.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The situation, and why the current behaviour doesn't fit it
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd like instead
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Effect on security
+      description: What it changes in the checks, the certificate or the audit trail (README, "Security model"), if anything
+    validations:
+      required: true

@@ -1,0 +1,7 @@
+# Findings tools/scan-site-data.sh lets through: one case-insensitive regex per line (# comments), matched against
+# the finding's text. Only for what is meant to be published. CI and the pre-push hook read main's copy
+# (git show), never a branch's, so a change here only counts once it's reviewed and merged. Never add anything that
+# names a site (an address, a host, a MAC): that's what the scan is there to stop.
+# The release signing key, pvebreakglass-release (.github/allowed_signers; its private half is kept off GitHub,
+# CONTRIBUTING.md, "Releasing"): the base64 alone, + escaped, so this line isn't key material itself
+AAAAC3NzaC1lZDI1NTE5AAAAIEZ\+BNY/\+JQNz4PGmbeZTzIo0xAiqzFr8cOtK3j6mN6e

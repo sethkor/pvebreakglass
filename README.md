@@ -1,0 +1,624 @@
+# pvebreakglass
+
+[![CI](https://github.com/sethkor/pvebreakglass/actions/workflows/ci.yml/badge.svg)](https://github.com/sethkor/pvebreakglass/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sethkor/pvebreakglass/badge)](https://scorecard.dev/viewer/?uri=github.com/sethkor/pvebreakglass)
+[![Release](https://img.shields.io/github/v/release/sethkor/pvebreakglass)](https://github.com/sethkor/pvebreakglass/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+Break-glass root for Proxmox VE nodes. Nobody keeps a standing way in to root over SSH: no root password, no root key
+sitting on a laptop. When you really need root, you type a 6-digit code from your authenticator app and get a root
+SSH certificate that works for one hour, only from the address you asked from. Every certificate, every wrong code
+and every login made with one is logged and announced to a chat channel or a command of your choice, so a root
+session never goes unnoticed.
+
+If you know AWS: it's STS `AssumeRole` with an MFA condition, for SSH.
+
+> Status: early. The signer, the node setup, the login watcher and the client are here, with unit tests. No release
+> yet.
+
+**Contents:** [Terms](#terms-used-here) · [How it works](#how-it-works) · [Install](#install) ·
+[Quick start](#quick-start) ·
+[Using the client](#using-the-client) · [Configuration](#configuration) ·
+[What install changes](#what-install-changes-on-a-node) · [Removing it](#removing-it) ·
+[Notifications and audit](#notifications-and-audit) · [Operations](#operations) · [Security model](#security-model) ·
+[Troubleshooting](#troubleshooting) · [Upgrading](#upgrading) · [Tested with](#tested-with) ·
+[Contributing](#contributing-and-licence)
+
+## Terms used here
+
+- **TOTP** (time-based one-time password, RFC 6238): the 6-digit code an authenticator app (or a password manager's
+  one-time-code field) shows, which changes every 30 seconds. The app and the node share a secret; both compute the
+  code from it and the current time.
+- **SSH certificate:** an SSH public key signed by a **certificate authority (CA)**, with limits written into the
+  signature: who it's for (here `root`), when it's valid, and from which address. sshd accepts any key carrying a
+  certificate from a CA it trusts (`TrustedUserCAKeys`), so no per-key setup is needed on the node.
+- **pmxcfs:** the Proxmox cluster file system, mounted at `/etc/pve` on every node and kept the same on all of them.
+  `/etc/pve/priv` is its root-only part. When the cluster loses quorum (too few nodes can see each other),
+  `/etc/pve` turns read-only on the nodes without it.
+- **Forced command:** an `authorized_keys` option, `command="..."`, that makes sshd run that one command whatever the
+  client asks for. The client's request reaches it as text (`SSH_ORIGINAL_COMMAND`), so a key with a forced command
+  can ask for a certificate and do nothing else.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+  actor U as You
+  participant C as bg.sh (your computer)
+  participant S as node1 (signer)
+  participant A as Announcements
+  participant N as node2
+  U->>C: bg.sh sign 123456
+  C->>S: ping (signing key, forced command)
+  C->>C: new throwaway key pair
+  C->>S: sign 123456 + throwaway public key
+  S->>S: address allowed? locked out? code right and unused?
+  S->>A: root certificate issued, valid until 14:05, from 192.0.2.10 only
+  S-->>C: certificate
+  U->>C: bg.sh run node2 pveversion
+  C->>N: ssh root@node2 with the key and certificate (one connection, reused)
+  N->>A: login as root with break-glass certificate
+```
+
+1. Each **client** (your laptop) has a dedicated SSH key whose line in root's `authorized_keys` on the nodes runs
+   `pvebreakglass sign` as a forced command. That key can ask for a certificate and nothing else.
+2. `bg.sh sign <code>` finds a node that answers, makes a throwaway key pair and sends the node the code and the
+   throwaway public key.
+3. The node checks the request came from an allowed network (`CLIENT_NETS`), that you aren't locked out, and that the
+   code is right and hasn't been used. It then signs the throwaway key with the cluster's CA: principal `root`, valid
+   from 5 minutes ago to 60 minutes ahead, usable only from the address that asked, with no port, agent or X11
+   forwarding.
+4. The CA key and the authenticator secret live in `/etc/pve/priv/pvebreakglass`, so every node has them and can
+   sign; they never leave the cluster.
+5. Every node trusts that CA for root logins, so the certificate works on all of them. `bg.sh run` logs in once per
+   node and reuses that connection for every later command, so you get one login announcement per node, not one per
+   command.
+6. A watcher service on each node reads sshd's journal and announces every login made with one of these
+   certificates. When the hour is up, the certificate stops working and `bg.sh` closes its connections.
+
+## Install
+
+Get a pinned release on the machine you set the nodes up from: the version and the tarball's sha256 from the
+[releases page](https://github.com/sethkor/pvebreakglass/releases) (each release's notes and its `SHA256SUMS`).
+
+```sh
+v=X.Y.Z sha=SHA256_FROM_THE_RELEASE
+curl -fLO https://github.com/sethkor/pvebreakglass/releases/download/v$v/pvebreakglass-v$v.tar.gz
+echo "$sha  pvebreakglass-v$v.tar.gz" | sha256sum -c   # macOS: shasum -a 256 -c
+tar -xzf pvebreakglass-v$v.tar.gz && cd pvebreakglass-v$v
+```
+
+It holds `bin/pvebreakglass`, `client/bg.sh` and `examples/config`; [Quick start](#quick-start) takes it from there.
+
+**Checking a release's provenance** (optional, anywhere with the [GitHub CLI](https://cli.github.com/)): each release
+has a build provenance attestation of its tarball, attached as `pvebreakglass-vX.Y.Z.tar.gz.sigstore.json`. Check it
+pinned to the release workflow on `main`: without `--signer-workflow` and `--source-ref`, `gh` accepts provenance any
+workflow in the repository made, a branch's too.
+
+```sh
+curl -fLO https://github.com/sethkor/pvebreakglass/releases/download/v$v/pvebreakglass-v$v.tar.gz.sigstore.json
+gh attestation verify pvebreakglass-v$v.tar.gz --bundle pvebreakglass-v$v.tar.gz.sigstore.json \
+  -R sethkor/pvebreakglass --signer-workflow sethkor/pvebreakglass/.github/workflows/release.yml \
+  --source-ref refs/heads/main
+```
+
+**Checking the signed tag** (optional, in a clone): each release's tag is signed with the maintainer's SSH key. Check
+it against a copy of the key you keep yourself, saved once from a release you trust, not one fetched from this
+repository at the same time (whoever can change the repository can change its copy):
+
+```sh
+git fetch origin tag v$v
+git -c gpg.ssh.allowedSignersFile=YOUR_SIGNERS_FILE verify-tag v$v   # your copy of the key's allowed_signers line
+```
+
+## Quick start
+
+You need:
+
+- **On every node:** Proxmox VE 8 or 9 (Python 3.11 or later, OpenSSH and systemd come with it), and `curl` if you
+  announce through a webhook. `qrencode` is optional (`apt install qrencode`): it shows the enrolment QR code.
+- **On each client:** macOS or Linux with bash (macOS's 3.2 is fine), OpenSSH (`ssh`, `ssh-keygen`) and `pgrep`.
+- **An authenticator:** any TOTP app, or a password manager's one-time-code field (one copy to update when you
+  re-enrol).
+- **No one logs in to the nodes with an SSH password.** By default `install` turns SSH password logins off for every
+  account on the node, not only root ([why, and how to opt out](#what-install-changes-on-a-node)).
+
+Node names below are `node1`, `node2` and `node3` in `example.org`. An IPv4 address works instead of a name if you
+leave out the domain (and `BG_DOMAIN`).
+
+### 1. Copy the script and config to every node
+
+From the unpacked release ([Install](#install)), or a clone of this repo:
+
+```sh
+for n in node1 node2 node3; do scp bin/pvebreakglass examples/config root@$n.example.org:/root/; done
+```
+
+Then on each node, as root:
+
+```sh
+install -m 755 /root/pvebreakglass /usr/local/sbin/pvebreakglass
+install -d -m 755 /etc/pvebreakglass
+install -m 644 /root/config /etc/pvebreakglass/config
+```
+
+### 2. Edit the config
+
+In `/etc/pvebreakglass/config`, set `CLIENT_NETS` to the networks your clients connect from, and choose how to be
+notified (see [Configuration](#configuration)). For example:
+
+```sh
+CLIENT_NETS=192.0.2.0/24, 2001:db8::/48
+NOTIFY_WEBHOOK_FILE=/etc/pvebreakglass/webhook
+```
+
+and put the webhook's URL in that file, readable by root only:
+
+```sh
+install -m 600 /dev/null /etc/pvebreakglass/webhook
+echo 'https://chat.example.org/hooks/...' > /etc/pvebreakglass/webhook
+```
+
+Every node reads its own copy: keep them the same.
+
+### 3. Set up the nodes
+
+On **one** node, once per cluster:
+
+```sh
+pvebreakglass install --create-ca
+```
+
+This creates the CA in `/etc/pve/priv/pvebreakglass`, then sets the node up. On **every other** node:
+
+```sh
+pvebreakglass install
+```
+
+(Without `--create-ca` it refuses to run until a CA exists, so a second CA can't appear by accident.) Then
+`pvebreakglass status` on each node should show the same CA fingerprint, `sshd trust: this CA` and
+`watcher: active`.
+
+### 4. Enrol your authenticator
+
+In the Proxmox VE web UI, select a node and open **Shell** (you're already logged in to Proxmox VE, no code needed),
+then run:
+
+```sh
+pvebreakglass enrol
+```
+
+Scan the QR code (or type the key shown) into your authenticator, then type the code it shows. The secret is saved
+only once a code matches (3 tries). Enrolment needs a quorate cluster, since it writes to `/etc/pve/priv`.
+
+### 5. Give a client its key
+
+On the client, make a key used **only** for asking for certificates, never the one you log in with:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/pvebreakglass -C alice-break-glass
+```
+
+On one node, add a line for it to root's `authorized_keys`:
+
+```
+restrict,from="192.0.2.10",command="/usr/local/sbin/pvebreakglass sign --as alice" ssh-ed25519 AAAA... alice-break-glass
+```
+
+- `restrict` turns off forwarding and terminals for this key; `command=` is the forced command.
+- `from=` is the address (or addresses, comma separated; CIDR and wildcards work) the key may be used from. Keep it
+  as tight as `CLIENT_NETS` or tighter: it's what stops a stolen client key working from elsewhere.
+- `--as alice` names the person in the logs, the announcements and the certificate (default `client`; up to 32
+  characters, a lower case letter first, then lower case letters, digits, `-` and `_`).
+
+On a Proxmox VE cluster root's `authorized_keys` is normally shared: `/root/.ssh/authorized_keys` is a link to
+`/etc/pve/priv/authorized_keys`, so one line reaches every node. Check with `ls -l /root/.ssh/authorized_keys`; if
+yours isn't a link, add the line on every node.
+
+If the key has a passphrase, load it into `ssh-agent` first: `bg.sh` runs ssh in batch mode, which can't prompt.
+
+### 6. Set up the client
+
+Put [`client/bg.sh`](client/bg.sh) somewhere on your `PATH` and write `~/.config/pvebreakglass/client`:
+
+```sh
+BG_NODES="node1 node2 node3"
+BG_DOMAIN=example.org
+BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
+```
+
+(Full paths in this file: `~` isn't expanded.) Then check each node answers. This also records its host key in
+`~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
+
+```sh
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.1.0
+```
+
+### 7. First sign-in
+
+```sh
+bg.sh sign 123456              # the code from your authenticator
+bg.sh run node1 pveversion
+bg.sh status
+bg.sh stop
+```
+
+Expect two announcements: "root certificate issued" and "login as root ... with break-glass certificate". The
+node's sshd journal has the login with the certificate's key ID:
+
+```sh
+journalctl _UID=0 _COMM=sshd-session _COMM=sshd -o cat | grep '^Accepted publickey for root from .* ID pvebreakglass:'
+```
+
+## Using the client
+
+```sh
+bg.sh sign <code>             # a throwaway key and a certificate for it
+bg.sh run <node> <cmd ...>    # run a command as root on a node in BG_NODES
+bg.sh status                  # minutes left, which node connections are open, logins per node
+bg.sh stop                    # close every connection, delete the key and the certificate
+```
+
+- **`sign`** pings the nodes in `BG_NODES` order and asks the first that answers. If none answers, your code isn't
+  spent. A refusal is final: it doesn't try the code on another node. It also refuses to spend a second code while
+  the certificate in hand is still valid.
+- **`run`** needs a command: there are no interactive shells through `bg.sh`. The first `run` to a node opens a
+  **master connection** (SSH multiplexing, `ControlMaster`) whose own session just sleeps until the certificate
+  expires; every later `run` to that node goes through it without logging in again.
+- **Why one connection per node:** every new SSH login with a certificate is announced. A script that runs
+  `ssh root@node ...` in a loop would post one announcement per pass and bury the ones that matter. So:
+  - **Never poll as root.** Do the root work, then `bg.sh stop`. Wait for things (a service, a migration) with
+    the normal Proxmox VE tools or API, not a root loop.
+  - If a node's master keeps dying, `run` refuses after `BG_MAX_LOGINS` (3) new logins to it per certificate.
+    `BG_FORCE=1` opens another anyway.
+- **At expiry** a watcher started with each master closes it, even with a command still running through it: plan
+  root work to finish before the hour is up. The next `run` after expiry closes every master and asks you to sign
+  again.
+- **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
+  for anything running as your user.
+- Several sessions at once? Give each its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
+- `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
+  (`-F /dev/null`): each node must be reachable as `<node>` or `<node>.<BG_DOMAIN>` on port 22, with its host key
+  already in `~/.ssh/known_hosts`.
+
+### Client settings
+
+In the environment, or `KEY=VALUE` lines in `~/.config/pvebreakglass/client` (or the file `BG_CONFIG` names). The
+file is read, never sourced; a setting already in the environment wins.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `BG_NODES` | **required** | The nodes, space separated, as names or IPv4 addresses |
+| `BG_DOMAIN` | none | Appended to each node's name: `node1` becomes `root@node1.example.org` |
+| `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
+| `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
+| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters |
+| `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
+| `BG_FORCE` | unset | `1` lets `run` go past `BG_MAX_LOGINS` (environment only) |
+
+### A relay (optional)
+
+Instead of a key per client in root's `authorized_keys`, a host you already trust can ask on the clients' behalf.
+Its key's line uses `--relay` instead of `--as`:
+
+```
+restrict,from="198.51.100.5",command="/usr/local/sbin/pvebreakglass sign --relay" ssh-ed25519 AAAA... relay
+```
+
+The relay runs `ssh root@<node> "by=<name>@<client address> sign <code> ssh-ed25519 <key>"` and passes the
+certificate back; on the client, `BG_SIGN_VIA=<relay>` makes `bg.sh` run `ssh <relay> sign <code> ssh-ed25519 <key>`
+instead of asking a node. The node trusts `by=` as given (the relay saw the client's real address), so a relay key
+must be pinned to the relay with `from=`, and `by=` is refused from any key without `--relay`. The certificate is
+still tied to the client's address, and the client still logs in to the nodes directly. This repo doesn't ship a
+relay: it's a few lines of forced command on the relay host. What a taken-over relay could do is in the
+[threat model](#threat-model).
+
+## Configuration
+
+`/etc/pvebreakglass/config` on each node ([`examples/config`](examples/config) is a commented one): `KEY=VALUE`
+lines, `#` comments, optional quotes. It must be owned by root and writable by root only, and an unknown key is
+refused, so a typo can't silently leave a default in place.
+`PVEBREAKGLASS_CONFIG=<file>` points `enrol`, `install`, `status` and `watch-root` at another file; `sign` always
+reads `/etc/pvebreakglass/config`, so nothing a client sends can change it.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CLIENT_NETS` | **required** | Networks clients may ask from, comma or space separated (`192.0.2.0/24, 2001:db8::/48`). There is no default, and `0.0.0.0/0` or `::/0` is refused: which networks may ask for root is your decision |
+| `CERT_MINUTES` | `60` | How long a certificate works, 1 to 1440 minutes. It also starts 5 minutes back, for clock differences |
+| `MAX_FAILS` | `5` | Wrong codes within `FAIL_WINDOW` that lock everyone out (1 to 100) |
+| `FAIL_WINDOW` | `900` | That window, in seconds (60 to 86400) |
+| `NOTIFY_WEBHOOK_FILE` | none | A file (absolute path) holding a webhook URL. Keep it root-only: such URLs are usually secrets. Each event is POSTed as `{"text": "..."}`, which Slack, Mattermost and Rocket.Chat incoming webhooks accept. Needs `curl` |
+| `NOTIFY_COMMAND` | none | A command run as root with the message on stdin: mail, ntfy, Matrix, anything. It starts with an absolute path and is split into words like a shell would, but no shell runs it |
+| `ROOT_KEY_ONLY` | `1` | `1`: `install` makes root SSH key-or-certificate only and turns SSH passwords off for **every account** ([details](#what-install-changes-on-a-node)). `0`: `install` removes that drop-in and leaves it to you |
+| `KEY_ID_PREFIX` | `pvebreakglass` | The start of each certificate's key ID; the login watcher matches it. Letters, digits, `.`, `_`, `-` |
+| `TOTP_ISSUER` | `pvebreakglass` | The name your authenticator app shows for the entry |
+| `PRIV_DIR` | `/etc/pve/priv/pvebreakglass` | The CA, the authenticator secret and the shared code state. Keep it under `/etc/pve/priv`: root-only and shared by every node |
+| `STATE_DIR` | `/var/lib/pvebreakglass` | This node's own copy of the code state (what counts when there's no quorum) |
+| `LOCK_FILE` | `/run/pvebreakglass/sign.lock` | Serialises code checks on this node. Its directory must be root's own, mode 700 (made if missing), so no other user can open it. A `sign` waits at most 20 s for it, then refuses without using the code |
+| `SSHD_DIR` | `/etc/ssh` | **Tests only:** where `install` writes sshd's files. Leave it on a real node |
+| `UNIT_DIR` | `/etc/systemd/system` | **Tests only:** where `install` writes the watcher's unit. Leave it on a real node |
+
+With neither notification set, events are only logged.
+
+### Node commands
+
+```sh
+pvebreakglass install [--create-ca]      # set this node up (the CA only with --create-ca, on one node, once)
+pvebreakglass enrol                      # a new authenticator secret, as root in a terminal ("enroll" works too)
+pvebreakglass status                     # what's set up here, and the code state: last use, wrong codes, lockout
+pvebreakglass watch-root                 # the login watcher (its systemd unit runs it)
+pvebreakglass sign [--as NAME|--relay]   # only as a forced command
+pvebreakglass --help
+```
+
+All but `sign` and `--help` must run as root.
+
+## What install changes on a node
+
+`pvebreakglass install` writes, on that node:
+
+| File | What |
+|---|---|
+| `/etc/pve/priv/pvebreakglass/ca`, `ca.pub` | The SSH CA (ed25519, no passphrase, no expiry). Only with `--create-ca`, on one node: pmxcfs shares it with the rest |
+| `/etc/ssh/pvebreakglass-ca.pub` | A copy of the CA's public key |
+| `/etc/ssh/sshd_config.d/pvebreakglass-ca.conf` | `TrustedUserCAKeys /etc/ssh/pvebreakglass-ca.pub`: sshd accepts this CA's certificates |
+| `/etc/ssh/sshd_config.d/00-pvebreakglass-key-only.conf` | With `ROOT_KEY_ONLY=1` only: `PermitRootLogin prohibit-password`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no` |
+| `/etc/systemd/system/pvebreakglass-watch-root.service` | The login watcher, enabled and (re)started |
+| `/var/lib/pvebreakglass/` | This node's code state (mode 700) |
+
+`enrol` later adds `/etc/pve/priv/pvebreakglass/totp` (the secret) and `totp-state`, and each node writes its own
+`/var/lib/pvebreakglass/totp-state` as codes are checked there.
+
+**The key-only drop-in affects every account, not just root.** sshd keeps the first value it reads for these
+settings, and Debian reads `sshd_config.d/` before the rest of `sshd_config`, so this file wins over whatever is set
+further down. After `install`, no one can log in to the node over SSH with a password. Logging in to the Proxmox VE
+web UI isn't SSH and is unaffected. Check no one relies on SSH passwords before you install, or set
+`ROOT_KEY_ONLY=0`.
+
+**It won't widen root access.** If root login is stricter than `prohibit-password` now for any address it checks
+(`PermitRootLogin no` or `forced-commands-only`, say with `prohibit-password` only in a `Match Address` block),
+`install` refuses and changes nothing. Then set `ROOT_KEY_ONLY=0` and allow root key logins where break-glass needs
+them yourself. With `0`, `install` still checks that root may log in by key from every checked address, since a
+certificate carries no forced command and would otherwise be refused.
+
+**It checks before and after, and rolls back.** sshd's files are rewritten only if one differs. `install` then runs
+`sshd -t`, reads sshd's effective settings for root (`sshd -T`) from loopback, one address in each `CLIENT_NETS`
+network and each of the node's IPv4 addresses (so `Match Address` blocks for those count), reloads sshd and checks it
+still answers. On any failure it puts the previous files back and reloads again. A reload keeps existing sessions,
+and root's `authorized_keys` is never touched, so normal key logins keep working whatever happens. Running `install`
+again is safe; it changes only what differs.
+
+## Removing it
+
+On every node, as root:
+
+```sh
+systemctl disable --now pvebreakglass-watch-root.service
+rm /etc/systemd/system/pvebreakglass-watch-root.service
+systemctl daemon-reload
+rm /etc/ssh/sshd_config.d/pvebreakglass-ca.conf /etc/ssh/pvebreakglass-ca.pub
+sshd -t && systemctl reload ssh
+rm -r /usr/local/sbin/pvebreakglass /etc/pvebreakglass /var/lib/pvebreakglass
+```
+
+The key-only drop-in, `/etc/ssh/sshd_config.d/00-pvebreakglass-key-only.conf`, stays: removing it hands SSH
+passwords (root's included, with Proxmox VE's stock `PermitRootLogin yes`) back to whatever `sshd_config` says.
+Delete it, then `sshd -t && systemctl reload ssh`, only if that's what you want.
+
+Then, once for the cluster: delete the `pvebreakglass sign` lines from root's `authorized_keys`, and
+`rm -r /etc/pve/priv/pvebreakglass` (needs quorum). Delete the entry from your authenticator.
+
+## Notifications and audit
+
+Each announcement reads `<icon> pvebreakglass (<node>): <who>: <what>`, where `<who>` is `<name>@<address>` for a
+request, `sshd` for a login and `enrol` for an enrolment. Announced:
+
+- a root certificate issued: valid until, the address it's tied to, its serial
+- a wrong or reused code, with the count (`2/5`), and the lockout when the count reaches `MAX_FAILS`
+- every login made with a certificate (by the watcher)
+- an authenticator enrolled or replaced
+- a signing failure
+
+Not announced, only logged: refusals before a code is checked (bad input, an address outside `CLIENT_NETS`, no CA
+or secret) and every request refused during a lockout (those don't count as wrong codes either).
+
+Announcements are **detective, not a gate**: if the webhook or command fails, that's logged and the certificate is
+still issued. In webhook posts, `<`, `>`, `&` and backticks are escaped, so text a caller chose can't add mentions or
+formatting.
+
+Where to look on a node:
+
+- `journalctl -t pvebreakglass`: one line per event (`event=run`, `refused`, `notify`, with `from=` and `by=`),
+  every all-digit word masked, so a code never reaches the journal, even mistyped or typed with a space.
+- sshd's own line for each login with a certificate, with its key ID `pvebreakglass:<name>@<address>:<serial>`
+  (the serial is the Unix time it was issued). Logged by root, anchored and for `root` only, so a crafted user
+  name doesn't match; the line ends with the signing CA's fingerprint, which should be the one
+  `pvebreakglass status` shows:
+
+  ```sh
+  journalctl _UID=0 _COMM=sshd-session _COMM=sshd -o cat | grep '^Accepted publickey for root from .* ID pvebreakglass:'
+  ```
+
+- `pvebreakglass status`: last code used, wrong codes in the window, lockout.
+
+**Why a polling loop floods:** the watcher announces every new SSH authentication with a certificate. A connection
+reused through `bg.sh run` authenticates once, so it's one announcement; a loop of plain `ssh root@node` is one per
+pass.
+
+## Operations
+
+### Rotate the CA
+
+There's no revocation list: rotating the CA is the only way to kill a certificate before it expires. Rotate when a
+node that held `/etc/pve/priv` leaves the cluster or is reinstalled, on suspected compromise, or if the CA file is
+lost. Needs quorum.
+
+1. On one node:
+
+   ```sh
+   cd /etc/pve/priv/pvebreakglass && mv ca ca.old && mv ca.pub ca.pub.old
+   pvebreakglass install --create-ca
+   ```
+
+2. On every other node: `pvebreakglass install`. A node that's down keeps trusting the old CA until you do this on
+   it.
+3. Check `pvebreakglass status` shows the same CA fingerprint on every node, then delete `ca.old` and `ca.pub.old`.
+
+### Re-enrol (a lost phone, a leaked secret, someone leaving)
+
+Run `pvebreakglass enrol` again in a node's web Shell and type `replace`. The old secret stops working at once on
+every node, and enrolling clears the wrong-code count everywhere. Re-enrol whenever the secret may have leaked,
+someone who could generate codes shouldn't any more, or a node that held `/etc/pve/priv` leaves the cluster.
+
+### Add or remove a node
+
+- **Add:** once it has joined the cluster it already sees the CA, the secret and the shared `authorized_keys`. Copy
+  the script and config to it and run `pvebreakglass install`, then add it to `BG_NODES` on the clients.
+- **Remove:** take it out of `BG_NODES`. Its disks hold a copy of `/etc/pve/priv`, so rotate the CA, re-enrol, and
+  wipe them.
+
+### Add or remove a client
+
+- **Add:** a new key and its `authorized_keys` line (Quick start, [step 5](#quick-start)); widen
+  `CLIENT_NETS` on every node if it connects from a new network.
+- **Remove:** delete its line from root's `authorized_keys`. A certificate it already holds keeps working until it
+  expires (at most `CERT_MINUTES`); rotate the CA to cut that short.
+
+### Without quorum
+
+Break-glass is for bad days, so signing doesn't need quorum. Without it `/etc/pve` is read-only, but the CA and the
+secret can still be read, and the code state is kept per node: every check merges the shared copy with the node's
+own (the later last-used code, the union of wrong codes). The cost is in [Limits](#limits). Enrolling, creating or
+rotating the CA, and removing `/etc/pve/priv/pvebreakglass` all write to `/etc/pve`, so they need quorum.
+
+## Security model
+
+### What is checked, in order
+
+1. **Shape:** a 6-digit code and an `ssh-ed25519` public key, nothing else.
+2. **Address:** the client's address (the SSH connection's, or a relay's `by=`) must be inside `CLIENT_NETS`.
+3. **Lockout:** with `MAX_FAILS` wrong codes in the last `FAIL_WINDOW` seconds, everything is refused, a correct
+   code too, without being counted or announced. The lockout ends when the oldest of those wrong codes leaves the
+   window; one more wrong code after that locks it again.
+4. **Code**, under a lock: it must match the current 30-second step or the one either side, **and** be later than
+   the last code used. So a code works once, and an older one never works after it. A wrong code is recorded and
+   announced; a right one clears the wrong-code list.
+5. **Certificate:** `ssh-keygen -s` with principal `root`, valid from 5 minutes ago to `CERT_MINUTES` ahead, options
+   cleared then `permit-pty` only (no port, agent or X11 forwarding, no `~/.ssh/rc`), `source-address=<client>/32`
+   (`/128` for IPv6), key ID `pvebreakglass:<name>@<address>:<serial>`.
+
+### Threat model
+
+| Who has | Can | Can't, because |
+|---|---|---|
+| A code only | Nothing alone | Needs a client key in root's `authorized_keys` (with `from=`) and an address in `CLIENT_NETS`; a code works once, within about 90 seconds |
+| A client key, no code | Lock everyone out by sending wrong codes (`MAX_FAILS` in `FAIL_WINDOW`, renewable: one more wrong code each time the oldest leaves the window); every counted wrong code is announced | Get a certificate without a code |
+| A certificate and its key | Root on **every** node that trusts the CA until it expires: full root (it limits when and from where, not what); each login announced | Use it from any other address (`source-address`), forward ports or an agent, extend or re-sign it. No revocation short of rotating the CA |
+| A relay, if you use one | Ask for a certificate with a code it intercepts, for its own key, from any `CLIENT_NETS` address it names (the node trusts its `by=`); use the per-node gap in [Limits](#limits); lock everyone out | Mint anything without a code: it holds no CA key and no secret, and every certificate is still announced |
+| Your authenticator | Generate codes | Use them without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, no code), which kills the old secret at once |
+| The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor (Proxmox VE's TFA) and keep it off untrusted networks |
+| Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated **and** the authenticator re-enrolled; wipe a departed node's disks |
+| A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the signing lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
+| Anyone who can reach a node's SSH port | Try logins, which sshd logs | Post a false "login" announcement with a crafted user name (the watcher matches whole lines from their start); log in, or hide a real login |
+
+### Limits
+
+How the code on main behaves today:
+
+- **The lock is per node.** Two simultaneous requests to different nodes can both accept one code, and without
+  quorum a code works once **per node** and the lockout counts per node. `bg.sh` asks one node only, so this matters
+  only to someone who holds a client key (or a relay) and intercepts a code. A cluster-wide lock would cost
+  availability exactly when break-glass is needed.
+- **Full root.** A certificate limits when and from where, not what.
+- **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
+- **Announcements can fail** without blocking anything; if one is missing, check the journal.
+- **Login announcements come from sshd's journal.** The watcher reads only the lines root's sshd logs (`_UID=0`,
+  `_COMM` `sshd` or `sshd-session`), and announces one only when the whole line is a certificate login for root
+  (`Accepted publickey for root from ...`, matched from its start, so a crafted user name that sshd logs as
+  "Invalid user ..." doesn't count). Every such login is announced; if its CA (the fingerprint at the line's end)
+  isn't the one this node's sshd trusts, or that can't be read, the announcement says so. A real login can't be hidden.
+- **A stuck signing lock refuses, it doesn't hang.** The lock file (`LOCK_FILE`) sits in a directory only root can use
+  (`/run/pvebreakglass`, mode 700), so no other user can open it, and it is never replaced, so every request locks the
+  same file. A `sign` waits at most 20 seconds for it, then refuses without using the code: try another node
+  (`BG_NODES="node2 node3" bg.sh sign <code>`) and find the holder with `fuser -v /run/pvebreakglass/sign.lock`.
+  Versions before this one used `/run/pvebreakglass-sign.lock`; it's unused now and goes at the next
+  reboot.
+- **The client trusts the user it runs as.** Anything running as you can use a live certificate's key or socket. On
+  a shared machine, another user can also create the default `BG_DIR` under a shared `/tmp` first, and `sign` then
+  refuses it; set `BG_DIR` to a directory of your own.
+- **Clocks matter:** codes allow one step either side (±30 seconds). Keep the nodes and your phone on NTP.
+
+## Troubleshooting
+
+**"wrong or already used code".** The code was wrong, or a code from the same or a later 30-second step was already
+used: wait for the next code. If every code fails, check the node's clock (`timedatectl`) and your phone's. Each wrong
+code counts towards the lockout.
+
+**"5 wrong codes in 15 min: no certificates until 14:20".** Locked out. Wait until the time shown (attempts during a
+lockout aren't counted, but one wrong code just after it ends starts it again), or re-enrol from a node's web
+Shell, which clears the count. `pvebreakglass status` shows the state.
+
+**"no node answered ... the code isn't spent".** `bg.sh sign` couldn't run `ping` on any node with the signing key.
+Try `ssh -o IdentitiesOnly=yes -i <key> root@node1.example.org ping` yourself: an unknown host key, a wrong
+key, a `from=` that doesn't match your address, or a node that's down all show up there.
+
+**"203.0.113.7 is outside 192.0.2.0/24".** The node saw your connection come from an address not in `CLIENT_NETS`
+(NAT or a VPN can change it). Fix `CLIENT_NETS` on every node, or connect from an allowed network.
+
+**The certificate is refused at login** (`Permission denied (publickey)`):
+
+- The login comes from a different address than the request did, for example IPv6 for one and IPv4 for the other,
+  or a different route. The certificate works only from the address that asked.
+- The certificate has expired (`bg.sh status`), or the CA was rotated since.
+- The node isn't set up, or trusts another CA: `pvebreakglass status` on it.
+- Root may not log in by key on that node (`PermitRootLogin`): run `pvebreakglass install` again, which checks.
+
+**"couldn't log in to node1 as root" with a host-key error.** The root connections don't use your ssh config, so
+the host key must be in `~/.ssh/known_hosts` under the name `bg.sh` uses (`node1.example.org`). Connect once with
+the signing key (Quick start, [step 6](#quick-start)).
+
+**"3 root logins to node1 already this certificate".** Its master connection keeps dying. Find out why before
+`BG_FORCE=1`: each new login is announced.
+
+**`install` says "sshd not answering after the reload".** sshd didn't answer on loopback or the node's addresses;
+`install` has already put the previous files back and reloaded. Check `systemctl status ssh` and `sshd -t`.
+
+**`install` says "PermitRootLogin is no for ...".** See [What install changes](#what-install-changes-on-a-node): it
+won't widen root access. Set `ROOT_KEY_ONLY=0` and allow root key logins where you need them.
+
+**"no authenticator enrolled" or "no CA key".** Run `pvebreakglass enrol`, or `pvebreakglass install --create-ca` on
+one node.
+
+**No announcements.** Check `journalctl -t pvebreakglass` for `webhook post` (`failed`, or `none` when the file holds no
+usable URL) or `notify command failed`, and that the watcher is active (`pvebreakglass status`).
+
+## Upgrading
+
+Copy the new release's `bin/pvebreakglass` to every node and install it as in
+[Quick start, step 1](#1-copy-the-script-and-config-to-every-node); leave each node's `/etc/pvebreakglass/config` as
+it is. Then run `pvebreakglass install` (without `--create-ca`) on each node again: it rewrites what it manages and
+restarts the login watcher, which otherwise keeps running the old code until the node reboots. `pvebreakglass status`
+shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
+first.
+
+- **0.1.0:** the first release.
+
+## Tested with
+
+Proxmox VE 9. The tests run on Python 3.11 and 3.13 (Debian 12's and 13's). If you run it on another setup, an issue
+saying whether it worked helps others.
+
+## AI assistance
+
+AI tools have helped write this repository, the code and its tests included. Every change is reviewed and tested
+before it's merged.
+
+## Sponsoring
+
+If pvebreakglass is useful to you, you can [sponsor its development](https://github.com/sponsors/sethkor). It's a
+thank-you: sponsorship buys no priority or support.
+
+## Contributing and licence
+
+Bugs and ideas: [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilities, privately: [SECURITY.md](SECURITY.md).
+Apache License 2.0: see [LICENSE](LICENSE).

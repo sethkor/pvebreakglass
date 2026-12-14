@@ -1,0 +1,31 @@
+# /etc/pvebreakglass/config: KEY=VALUE, owned by root, writable by root only. Every node reads its own copy, so keep
+# them the same (the README's Configuration table describes each setting).
+
+# Required: the networks clients may ask from (comma or space separated). The examples are documentation ranges:
+# put your own client and VPN networks here, and keep each client key's from= in authorized_keys within them.
+CLIENT_NETS=192.0.2.0/24, 2001:db8::/48
+
+# How long a certificate lasts, in minutes (it also starts 5 minutes back, for clock skew).
+#CERT_MINUTES=60
+
+# Lockout: this many wrong codes within this many seconds refuse every certificate until the oldest leaves the window.
+#MAX_FAILS=5
+#FAIL_WINDOW=900
+
+# Announcements (either, both or neither; neither means the journal only):
+# a root-only file holding an incoming webhook URL; each event is POSTed as {"text": "..."}
+#NOTIFY_WEBHOOK_FILE=/etc/pvebreakglass/webhook
+# a command run as root with the message on stdin (absolute path, no shell)
+#NOTIFY_COMMAND=/usr/local/bin/announce --tag break-glass
+
+# install: root SSH by key or certificate only, and no passwords for anyone (0: leave that to you).
+#ROOT_KEY_ONLY=1
+
+# Names: the certificate key ID's prefix, and the name your authenticator app shows.
+#KEY_ID_PREFIX=pvebreakglass
+#TOTP_ISSUER=pvebreakglass
+
+# Paths (PRIV_DIR must stay under /etc/pve/priv: root-only and shared by every node).
+#PRIV_DIR=/etc/pve/priv/pvebreakglass
+#STATE_DIR=/var/lib/pvebreakglass
+#LOCK_FILE=/run/pvebreakglass/sign.lock

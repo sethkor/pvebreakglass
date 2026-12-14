@@ -1,0 +1,46 @@
+# CodeQL: GitHub's static analysis of the Python (bin/pvebreakglass, tools/ and the tests), its findings in the
+# Security tab (code scanning). OpenSSF Scorecard's SAST check counts it. No build: Python is analysed from source.
+# CodeQL picks Python files by their .py name, and bin/pvebreakglass has none, so the job analyses a copy named
+# bin/pvebreakglass.py (same lines; its alerts name that path, which exists only in this job's checkout). Like
+# scorecard.yml it runs only in the public repository itself (a private copy's code scanning upload needs a paid
+# plan), so a private copy or a fork shows it as skipped, never failed. A pull request from a fork into this
+# repository still runs it (github.repository is the base repository), with a read-only token, which codeql-action
+# handles. Not a required check.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    if: github.repository == 'sethkor/pvebreakglass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write   # upload the results to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A .py copy of bin/pvebreakglass for the extractor
+        run: cp bin/pvebreakglass bin/pvebreakglass.py
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: python
+          build-mode: none
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:python

@@ -1,0 +1,460 @@
+"""The code check (TOTP, replay, lockout, state), the client address and the certificate arguments."""
+
+import ipaddress
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+from _pbg import RFC_SECRET, config, pbg
+
+T0 = 1_800_000_000.0   # a fixed "now", on a step boundary
+
+
+def code_at(t):
+    return pbg.totp(RFC_SECRET, int(t) // 30)
+
+
+class TotpTest(unittest.TestCase):
+    def test_rfc6238_sha1_vectors(self):
+        # RFC 6238 appendix B, SHA-1, the last 6 of its 8 digits
+        for t, want in ((59, "287082"), (1111111109, "081804"), (1111111111, "050471"), (1234567890, "005924"),
+                        (2000000000, "279037"), (20000000000, "353130")):
+            self.assertEqual(pbg.totp(RFC_SECRET, t // 30), want, t)
+
+    def test_window_is_one_step_either_side(self):
+        now = int(T0) // 30
+        for c in (now - 1, now, now + 1):
+            self.assertEqual(pbg.code_counter(RFC_SECRET, pbg.totp(RFC_SECRET, c), 0, now=T0), c)
+        for c in (now - 2, now + 2):
+            self.assertIsNone(pbg.code_counter(RFC_SECRET, pbg.totp(RFC_SECRET, c), 0, now=T0))
+
+    def test_not_after_last_used(self):
+        now = int(T0) // 30
+        self.assertIsNone(pbg.code_counter(RFC_SECRET, code_at(T0), now, now=T0))
+        self.assertIsNone(pbg.code_counter(RFC_SECRET, pbg.totp(RFC_SECRET, now - 1), now, now=T0))
+        self.assertEqual(pbg.code_counter(RFC_SECRET, pbg.totp(RFC_SECRET, now + 1), now, now=T0), now + 1)
+
+
+class CodeCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = config(self.tmp.name)
+        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET + "\n")
+        self.run_ = pbg.Run(self.cfg, "alice@192.0.2.10", "192.0.2.10")
+        self.posts = []
+        self.run_.post = lambda icon, text: self.posts.append((icon, text))
+        self.now = T0
+        p = mock.patch.object(pbg.time, "time", side_effect=lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def check(self, code):
+        self.run_.check_code(code, "root certificate")
+
+    def wrong(self):
+        return "000000" if code_at(self.now) != "000000" else "111111"
+
+    def test_correct_code_once_then_replay_refused(self):
+        self.check(code_at(self.now))
+        st = pbg.load_state(self.cfg, now=self.now)
+        self.assertEqual(st["last"], int(self.now) // 30)
+        with self.assertRaises(SystemExit):
+            self.check(code_at(self.now))
+        self.assertEqual(len(pbg.load_state(self.cfg, now=self.now)["fails"]), 1)
+        self.assertEqual(self.posts[-1][0], "⛔")
+        self.assertIn("1/5", self.posts[-1][1])
+
+    def test_older_code_refused_after_newer(self):
+        self.check(pbg.totp(RFC_SECRET, int(self.now) // 30 + 1))
+        with self.assertRaises(SystemExit):
+            self.check(code_at(self.now))
+
+    def test_correct_code_clears_fails(self):
+        for _ in range(3):
+            with self.assertRaises(SystemExit):
+                self.check(self.wrong())
+        self.check(code_at(self.now))
+        self.assertEqual(pbg.load_state(self.cfg, now=self.now)["fails"], [])
+
+    def test_lockout_after_max_fails_refuses_correct_code_silently(self):
+        for i in range(5):
+            self.now = T0 + i
+            with self.assertRaises(SystemExit):
+                self.check(self.wrong())
+        self.assertEqual(self.posts[-1][0], "\U0001F6A8")
+        n_posts = len(self.posts)
+        self.now = T0 + 60
+        with self.assertRaises(SystemExit) as e:
+            self.check(code_at(self.now))
+        self.assertIn("5 wrong codes in 15 min", str(e.exception.code))
+        self.assertEqual(len(self.posts), n_posts)                 # locked out: not announced
+        self.assertEqual(len(pbg.load_state(self.cfg, now=self.now)["fails"]), 5)   # and not counted
+        self.assertEqual(pbg.load_state(self.cfg, now=self.now)["last"], 0)
+
+    def test_lockout_ends_when_the_oldest_fail_leaves_the_window(self):
+        for i in range(5):
+            self.now = T0 + i * 60
+            with self.assertRaises(SystemExit):
+                self.check(self.wrong())
+        self.now = T0 + 900 + 1    # the first fail is out; four remain
+        self.check(code_at(self.now))
+
+    def test_one_more_wrong_code_renews_the_lockout(self):
+        for i in range(5):
+            self.now = T0 + i * 60
+            with self.assertRaises(SystemExit):
+                self.check(self.wrong())
+        self.now = T0 + 901
+        with self.assertRaises(SystemExit):
+            self.check(self.wrong())
+        with self.assertRaises(SystemExit) as e:
+            self.check(code_at(self.now))
+        self.assertIn("wrong codes", str(e.exception.code))
+
+    def test_fails_before_enrolment_do_not_count(self):
+        fails = [self.now - 10 + i for i in range(5)]
+        self.run_.save_state({"last": 0, "fails": fails, "since": self.now - 5})
+        self.check(code_at(self.now))
+
+    def test_custom_limits(self):
+        cfg = config(self.tmp.name, max_fails=2, fail_window=60)
+        r = pbg.Run(cfg, "alice@192.0.2.10")
+        r.post = lambda icon, text: self.posts.append((icon, text))
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                r.check_code(self.wrong(), "x")
+        self.assertIn("2 in 1 min", self.posts[-1][1])
+        self.now += 61
+        r.check_code(code_at(self.now), "x")
+
+    def test_no_secret_refused(self):
+        os.unlink(self.cfg.totp_file)
+        with self.assertRaises(SystemExit) as e:
+            self.check("123456")
+        self.assertIn("enrol", str(e.exception.code))
+
+    def test_empty_or_broken_secret_refused(self):
+        """Fail closed: an empty secret would make codes anyone can compute."""
+        for bad in ("", "   \n", "not base32!", "AAAA"):
+            pathlib.Path(self.cfg.totp_file).write_text(bad)
+            with self.assertRaises(SystemExit) as e:
+                self.check("123456")
+            self.assertIn("enrol", str(e.exception.code), repr(bad))
+
+
+class StateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = config(self.tmp.name)
+
+    def write(self, path, d):
+        pathlib.Path(path).write_text(json.dumps(d))
+
+    def test_merge_takes_later_last_and_since_and_union_of_fails(self):
+        self.write(self.cfg.shared_state, {"last": 10, "fails": [T0 - 100, T0 - 50], "since": T0 - 500})
+        self.write(self.cfg.local_state, {"last": 12, "fails": [T0 - 50, T0 - 20], "since": T0 - 400})
+        st = pbg.load_state(self.cfg, now=T0)
+        self.assertEqual(st, {"last": 12, "fails": [T0 - 100, T0 - 50, T0 - 20], "since": T0 - 400})
+
+    def test_old_fails_and_fails_before_since_dropped(self):
+        self.write(self.cfg.shared_state, {"last": 1, "fails": [T0 - 1000, T0 - 300, T0 - 100], "since": T0 - 200})
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["fails"], [T0 - 100])
+
+    def test_since_in_the_future_is_ignored(self):
+        """A node with a fast clock enrolled: its since mustn't hide wrong codes recorded since (fail safe)."""
+        self.write(self.cfg.local_state, {"last": 1, "fails": [T0 - 10], "since": T0 + 10_000})
+        st = pbg.load_state(self.cfg, now=T0)
+        self.assertEqual(st["since"], 0)
+        self.assertEqual(st["fails"], [T0 - 10])
+
+    def test_a_past_since_still_drops_older_fails(self):
+        self.write(self.cfg.local_state, {"last": 1, "fails": [T0 - 100, T0 - 10], "since": T0 - 50})
+        st = pbg.load_state(self.cfg, now=T0)
+        self.assertEqual(st["since"], T0 - 50)
+        self.assertEqual(st["fails"], [T0 - 10])
+
+    def test_missing_or_broken_copies_ignored(self):
+        pathlib.Path(self.cfg.shared_state).write_text("{not json")
+        self.write(self.cfg.local_state, {"last": "x"})
+        self.assertEqual(pbg.load_state(self.cfg, now=T0), {"last": 0, "fails": [], "since": 0})
+
+    def test_save_survives_shared_copy_failing_but_not_local(self):
+        cfg = config(self.tmp.name, priv_dir=f"{self.tmp.name}/no/such/dir")
+        os.rmdir(cfg.priv_dir)
+        os.rmdir(os.path.dirname(cfg.priv_dir))
+        r = pbg.Run(cfg)
+        r.save_state({"last": 5, "fails": [], "since": 0})
+        self.assertEqual(json.loads(pathlib.Path(cfg.local_state).read_text())["last"], 5)
+        self.assertEqual(os.stat(cfg.local_state).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(cfg.local_state + ".tmp"), "written through a temp file and renamed")
+        cfg2 = config(self.tmp.name, state_dir=f"{self.tmp.name}/file")
+        os.rmdir(cfg2.state_dir)
+        pathlib.Path(cfg2.state_dir).write_text("a file, not a directory")
+        with self.assertRaises(OSError):
+            pbg.Run(cfg2).save_state({"last": 5, "fails": [], "since": 0})
+
+
+class ClientAddressTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = config(self.tmp.name)
+
+    def test_inside_and_outside(self):
+        self.assertEqual(pbg.client_address(self.cfg, "alice@192.0.2.7"), ipaddress.ip_address("192.0.2.7"))
+        self.assertEqual(pbg.client_address(self.cfg, "alice@2001:db8::7"), ipaddress.ip_address("2001:db8::7"))
+        self.assertEqual(pbg.client_address(self.cfg, "alice@::ffff:192.0.2.7"), ipaddress.ip_address("192.0.2.7"))
+        self.assertIn("outside", pbg.client_address(self.cfg, "alice@198.51.100.7"))
+        for who in ("alice", "?", "alice@", "Alice@192.0.2.7", "alice@not-an-ip", "alice@192.0.2.7 x"):
+            self.assertIn("no client address", pbg.client_address(self.cfg, who), who)
+
+
+class ServeTest(unittest.TestCase):
+    """The forced command: who asked and from where, before any code is looked at."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = config(self.tmp.name)
+        p = mock.patch.object(pbg, "load_config", return_value=self.cfg)
+        p.start()
+        self.addCleanup(p.stop)
+        self.signed = []
+        p2 = mock.patch.object(pbg, "sign", side_effect=lambda r, rest: self.signed.append((r.who, rest)))
+        p2.start()
+        self.addCleanup(p2.stop)
+
+    def env(self, cmd, client="192.0.2.10"):
+        return {"SSH_ORIGINAL_COMMAND": cmd, "SSH_CONNECTION": f"{client} 50000 192.0.2.1 22"}
+
+    def test_direct_uses_connection_address(self):
+        pbg.serve(["--as", "alice"], self.env("sign 123456 ssh-ed25519 AAAA"))
+        self.assertEqual(self.signed, [("alice@192.0.2.10", ["123456", "ssh-ed25519", "AAAA"])])
+        pbg.serve([], self.env("sign 123456 ssh-ed25519 AAAA"))
+        self.assertEqual(self.signed[-1][0], "client@192.0.2.10")
+
+    def test_direct_refuses_by(self):
+        with self.assertRaises(SystemExit):
+            pbg.serve(["--as", "alice"], self.env("by=alice@192.0.2.99 sign 123456 ssh-ed25519 AAAA"))
+        self.assertEqual(self.signed, [])
+
+    def test_relay_trusts_by_and_requires_it(self):
+        pbg.serve(["--relay"], self.env("by=bob@192.0.2.99 sign 123456 ssh-ed25519 AAAA", "198.51.100.5"))
+        self.assertEqual(self.signed[-1][0], "bob@192.0.2.99")
+        for cmd in ("sign 123456 ssh-ed25519 AAAA", "by=bob sign 1 2 3", "by=BOB@192.0.2.9 sign 1 2 3"):
+            with self.assertRaises(SystemExit):
+                pbg.serve(["--relay"], self.env(cmd))
+
+    def test_a_code_is_masked_in_the_log_whatever_the_command(self):
+        """A typo or a malformed request mustn't put an unspent code in the journal."""
+        logged = []
+        with mock.patch.object(pbg.Run, "log", lambda r, prio, msg: logged.append(msg)):
+            for cmd in ("sign 123456 ssh-ed25519 AAAA", "Sign 654321 ssh-ed25519 AAAA", "junk 112233", "sign 123 456 ssh-ed25519 AAAA"):
+                try:
+                    pbg.serve(["--as", "alice"], self.env(cmd))
+                except SystemExit:
+                    pass
+        runs = [m for m in logged if m.startswith("run: ")]
+        self.assertEqual(len(runs), 4, logged)
+        for m in runs:
+            self.assertNotRegex(m, r"\b[0-9]{3,}\b")
+            self.assertIn("******", m)
+
+    def test_the_watcher_reads_only_roots_sshd_lines(self):
+        """_UID=0: a local user can name a process sshd-session (_COMM), but can't log as root."""
+        with mock.patch.object(pbg, "ca_fingerprint", return_value="SHA256:def"), \
+                mock.patch.object(pbg.subprocess, "Popen", side_effect=RuntimeError("stop")) as popen, \
+                self.assertRaises(RuntimeError):
+            pbg.watch_root(self.cfg)
+        argv = popen.call_args[0][0]
+        self.assertIn("_UID=0", argv)
+        self.assertIn("_COMM=sshd-session", argv)
+
+    def test_a_held_lock_refuses_after_the_wait(self):
+        run = pbg.Run(self.cfg, "alice@192.0.2.10", "192.0.2.10")
+        with run.sign_lock():
+            self.assertEqual(os.stat(self.cfg.lock_file).st_mode & 0o777, 0o600)
+            with mock.patch.object(pbg, "LOCK_WAIT", 0.3), mock.patch.object(pbg.Run, "refuse",
+                                                                         side_effect=SystemExit("refused")), \
+                    self.assertRaises(SystemExit), pbg.Run(self.cfg, "bob@192.0.2.11", "192.0.2.11").sign_lock():
+                pass
+
+    def test_the_lock_directory_must_be_private(self):
+        """No other user may reach the lock file: its directory is made 700, and an open one is refused."""
+        d = os.path.join(self.tmp.name, "run", "pvebreakglass")
+        os.makedirs(os.path.dirname(d))
+        cfg = config(self.tmp.name, lock_file=f"{d}/sign.lock")
+        with pbg.Run(cfg, "alice@192.0.2.10", "192.0.2.10").sign_lock():
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        os.chmod(d, 0o755)
+        with mock.patch.object(pbg.Run, "refuse", side_effect=SystemExit("refused")) as refuse, \
+                self.assertRaises(SystemExit), pbg.Run(cfg, "alice@192.0.2.10", "192.0.2.10").sign_lock():
+            pass
+        self.assertIn("mode 700", refuse.call_args[0][0])
+
+    def watch(self, lines, trusted):
+        posts = []
+        proc = mock.Mock(stdout=iter(lines), wait=mock.Mock(return_value=0))
+        with mock.patch.object(pbg, "ca_fingerprint", return_value=trusted), \
+                mock.patch.object(pbg.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(pbg.Run, "post", lambda r, icon, text: posts.append(text)), \
+                self.assertRaises(SystemExit):
+            pbg.watch_root(self.cfg)
+        return posts
+
+    LOGIN = ("Accepted publickey for root from 192.0.2.10 port 50000 ssh2: ED25519-CERT SHA256:abc ID "
+             "pvebreakglass:alice@192.0.2.10:1800000000 (serial 1800000000) CA ED25519 SHA256:def\n")
+
+    def test_the_watcher_announces_every_certificate_login(self):
+        self.assertEqual(self.watch([self.LOGIN], "SHA256:def"),
+                         [("login as root from 192.0.2.10 with break-glass certificate "
+                           "pvebreakglass:alice@192.0.2.10:1800000000")])
+        other = self.watch([self.LOGIN], "SHA256:zzz")
+        self.assertEqual(len(other), 1)
+        self.assertIn("not the CA this node trusts", other[0])
+        unread = self.watch([self.LOGIN], None)       # e.g. the CA file can't be read: still announced
+        self.assertEqual(len(unread), 1)
+        self.assertIn("couldn't be read", unread[0])
+        self.assertEqual(self.watch(["Invalid user " + self.LOGIN], "SHA256:def"), [])
+
+    def test_a_trailing_newline_is_refused(self):
+        """In Python $ matches before a final newline; the shapes end in \\Z so it can't reach the key ID."""
+        self.assertIsNone(pbg.WHO.match("bob@192.0.2.9\n"))
+        self.assertIsNone(pbg.CODE.match("123456\n"))
+        self.assertIsNone(pbg.NAME.match("bob\n"))
+        with self.assertRaises(SystemExit):
+            pbg.serve(["--relay"], self.env("'by=bob@192.0.2.9\n' sign 123456 ssh-ed25519 AAAA"))
+        self.assertEqual(self.signed, [])
+
+    def test_bad_options_and_not_ssh(self):
+        for opts in (["--as"], ["--as", "Bad Name"], ["--relay", "x"], ["--other"]):
+            with self.assertRaises(SystemExit):
+                pbg.serve(opts, self.env("ping"))
+        with self.assertRaises(SystemExit):
+            pbg.serve([], {"SSH_CONNECTION": "192.0.2.10 1 192.0.2.1 22"})
+        with self.assertRaises(SystemExit):
+            pbg.serve([], {"SSH_ORIGINAL_COMMAND": "ping"})
+        with self.assertRaises(SystemExit):
+            pbg.serve([], self.env("shell"))
+        self.assertEqual(self.signed, [])
+
+    def test_code_masked_in_log(self):
+        lines = []
+        with mock.patch.object(pbg.Run, "log", lambda self, prio, msg: lines.append(msg)):
+            pbg.serve([], self.env("sign 123456 ssh-ed25519 AAAA"))
+        self.assertEqual(lines, ["run: sign '******' ssh-ed25519 AAAA"])
+
+
+class SignTest(unittest.TestCase):
+    KEY = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = config(self.tmp.name, cert_minutes=30, key_id_prefix="bg")
+        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET)
+        pathlib.Path(self.cfg.ca).write_text("not really a key")
+        self.posts = []
+        self.calls = []
+
+    def fake_keygen(self, argv, **kw):
+        self.calls.append(argv)
+        pub = argv[-1]
+        pathlib.Path(pub[:-len(".pub")] + "-cert.pub").write_text("ssh-ed25519-cert-v01@openssh.com CERT\n")
+        return mock.Mock(returncode=0, stderr="")
+
+    def sign(self, who, code=None):
+        r = pbg.Run(self.cfg, who)
+        r.post = lambda icon, text: self.posts.append((icon, text))
+        with mock.patch.object(pbg.time, "time", return_value=T0), \
+                mock.patch.object(pbg.subprocess, "run", side_effect=self.fake_keygen), \
+                mock.patch.object(pbg.sys, "stdout") as out:
+            pbg.sign(r, [code or code_at(T0), "ssh-ed25519", self.KEY])
+        return out.write.call_args[0][0]
+
+    def test_certificate_arguments(self):
+        cert = self.sign("alice@192.0.2.10")
+        self.assertIn("CERT", cert)
+        argv = self.calls[0]
+        self.assertEqual(argv[:-1], ["ssh-keygen", "-q", "-s", self.cfg.ca, "-I", f"bg:alice@192.0.2.10:{int(T0)}",
+                                     "-n", "root", "-z", str(int(T0)), "-V", "-5m:+30m", "-O", "clear",
+                                     "-O", "permit-pty", "-O", "source-address=192.0.2.10/32"])
+        self.assertEqual(self.posts[-1][0], "\U0001F513")
+        self.assertIn("192.0.2.10 only", self.posts[-1][1])
+
+    def test_ipv6_is_a_128(self):
+        self.sign("alice@2001:db8::10")
+        self.assertIn("source-address=2001:db8::10/128", self.calls[0])
+
+    def test_refusals_before_the_code_is_spent(self):
+        for who, rest in (("alice@198.51.100.1", None), ("alice", None),
+                          ("alice@192.0.2.10", ["12345", "ssh-ed25519", self.KEY]),
+                          ("alice@192.0.2.10", ["123456", "ssh-rsa", self.KEY]),
+                          ("alice@192.0.2.10", ["123456", "ssh-ed25519", "AAAA"])):
+            r = pbg.Run(self.cfg, who)
+            r.post = lambda icon, text: self.posts.append((icon, text))
+            with self.assertRaises(SystemExit):
+                pbg.sign(r, rest or [code_at(T0), "ssh-ed25519", self.KEY])
+        self.assertEqual(self.posts, [])
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
+
+    def test_no_ca_refused_before_the_code_is_spent(self):
+        os.unlink(self.cfg.ca)
+        with self.assertRaises(SystemExit) as e:
+            self.sign("alice@192.0.2.10")
+        self.assertIn("--create-ca", str(e.exception.code))
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
+
+
+class NotifyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.hook = pathlib.Path(self.tmp.name, "webhook")
+        self.hook.write_text("# comment\nhttps://hooks.example.org/T/x\n")
+
+    def test_webhook_config_on_stdin_quoted(self):
+        with mock.patch.object(pbg.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertEqual(pbg.send_webhook(str(self.hook), 'a "quote" \\ and\na newline'), "ok")
+        argv, kw = run.call_args[0][0], run.call_args[1]
+        self.assertNotIn("https://hooks.example.org/T/x", " ".join(argv))
+        lines = kw["input"].splitlines()
+        self.assertEqual(lines[0], 'url = "https://hooks.example.org/T/x"')
+        data = lines[2][len('data-raw = "'):-1].replace('\\"', '"').replace("\\\\", "\\")
+        self.assertEqual(json.loads(data), {"text": 'a "quote" \\ and\na newline'})
+
+    def test_bad_url_or_no_file_is_none(self):
+        self.hook.write_text('https://x.example.org/"injected"\n')
+        self.assertEqual(pbg.send_webhook(str(self.hook), "m"), "none")
+        self.assertEqual(pbg.send_webhook(str(self.hook) + ".missing", "m"), "none")
+
+    def test_post_uses_both_and_escapes_only_the_webhook(self):
+        cfg = config(self.tmp.name, notify_webhook_file=str(self.hook), notify_command=("/bin/announce",))
+        with mock.patch.object(pbg, "send_webhook", return_value="failed") as hook, \
+                mock.patch.object(pbg.subprocess, "run", return_value=mock.Mock(returncode=1)) as run:
+            pbg.Run(cfg, "alice@192.0.2.10").post("x", "a <b>")
+        self.assertIn("a &lt;b&gt;", hook.call_args[0][1])
+        self.assertIn("a <b>", run.call_args[1]["input"])
+
+
+class LoginPatternTest(unittest.TestCase):
+    def test_matches_sshd_certificate_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pat = pbg.login_pattern(config(tmp))
+        line = ("Accepted publickey for root from 192.0.2.10 port 50000 ssh2: ED25519-CERT SHA256:abc ID "
+                "pvebreakglass:alice@192.0.2.10:1800000000 (serial 1800000000) CA ED25519 SHA256:def")
+        m = pat.match(line)
+        self.assertEqual(m.groups(), ("root", "192.0.2.10", "pvebreakglass:alice@192.0.2.10:1800000000",
+                                      "1800000000", "SHA256:def"))
+        self.assertIsNone(pat.match(line.replace("ID pvebreakglass:", "ID other:")))
+        self.assertIsNone(pat.match(line.replace("for root ", "for alice ")))
+        self.assertIsNone(pat.match("Invalid user " + line + " from 192.0.2.9 port 1"))   # a planted user name
+
+
+if __name__ == "__main__":
+    unittest.main()

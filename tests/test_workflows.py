@@ -1,0 +1,46 @@
+"""The release's packaging rules, read from the files themselves (standard library only, so no YAML parser: zizmor
+parses every workflow in CI). .gitattributes marks nothing export-ignore, which would hide the workflows from OpenSSF
+Scorecard; release.yml's git archive pathspecs are what keep CI, the tests and the dev tooling out of the tarball;
+and the VERSION file, which a release tag must match, agrees with the version bin/pvebreakglass reports."""
+import os
+import re
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(*path):
+    with open(os.path.join(ROOT, *path), encoding="utf-8") as f:
+        return f.read()
+
+
+class Packaging(unittest.TestCase):
+    def test_nothing_is_export_ignore(self):
+        # GitHub's tarball of the repository honours export-ignore, and OpenSSF Scorecard reads the repository
+        # through it: an ignored .github hides every workflow from it. release.yml leaves files out itself
+        rules = [line for line in read(".gitattributes").splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual([line for line in rules if "export-ignore" in line], [])
+
+    def test_the_release_tarball_leaves_ci_tests_and_dev_files_out(self):
+        release = read(".github", "workflows", "release.yml")
+        archive = re.findall(r"git archive --format.*?\| gzip", release, re.DOTALL)
+        self.assertEqual(len(archive), 1, "one command runs git archive, piped to gzip")
+        for path in (".github", "tests", "tools", ".gitattributes", ".gitignore", "requirements-dev.txt", "ruff.toml"):
+            with self.subTest(path):
+                self.assertIn(f"':(exclude){path}'", archive[0])
+
+    def test_the_release_reruns_ci(self):
+        self.assertIn("uses: $/.github/workflows/ci.yml", read(".github", "workflows", "release.yml"))
+        self.assertRegex(read(".github", "workflows", "ci.yml"), r"(?m)^  workflow_call:")
+
+    def test_version_matches_the_script(self):
+        version = read("VERSION").strip()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        m = re.search(r'(?m)^VERSION = "([^"]+)"$', read("bin", "pvebreakglass"))
+        self.assertIsNotNone(m, "bin/pvebreakglass sets VERSION")
+        self.assertEqual(m.group(1), version, "VERSION and bin/pvebreakglass's VERSION differ")
+
+
+if __name__ == "__main__":
+    unittest.main()

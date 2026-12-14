@@ -1,0 +1,69 @@
+name: Bug report
+description: pvebreakglass does something wrong (for vulnerabilities, see SECURITY.md, never an issue)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Only the **latest release** is supported. **Redact everything you paste**:
+        addresses, host and node names, domains, keys, certificates, tokens, webhook URLs and authenticator secrets.
+        This issue is public. A way to get root without a valid code, or anything else that gets around the README's
+        threat model, is a vulnerability: report it privately (SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: pvebreakglass version
+      description: "`pvebreakglass status` on a node prints it"
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: pve
+    attributes:
+      label: Proxmox VE and OpenSSH versions
+      description: "`pveversion` and `ssh -V` on the node"
+      placeholder: pve-manager/9.x, OpenSSH_9.x
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client OS and bash version (if the client was involved)
+      placeholder: macOS 15, bash 3.2
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where it went wrong
+      options:
+        - install, upgrade or removal on a node
+        - enrolling the authenticator
+        - getting a certificate (the code, lockout or signing)
+        - logging in with a certificate
+        - notifications or the login watcher
+        - the client (bg.sh)
+        - a relay
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The command you ran (redacted), what it did and what it should have done, and your config with its values redacted.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output (redacted)
+      description: The command's output, and the journal around it (`journalctl -t pvebreakglass --since -1h` on the node)
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Redaction
+      options:
+        - label: I've removed addresses, host and node names, keys, certificates, tokens and secrets from everything above
+          required: true

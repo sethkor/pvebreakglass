@@ -1,0 +1,8 @@
+# Who may sign a pvebreakglass release tag (git tag -s with an SSH key; CONTRIBUTING.md, "Releasing"). ssh-keygen's
+# allowed-signers format: <principal> namespaces="git" <public key>, one key per line, principal pvebreakglass-release.
+# release.yml reads main's copy and refuses a tag no key here signed (tools/verify-release-tag.sh). Consumers check the
+# signature against a copy of the key they keep themselves, not this file.
+#
+# A new key's base64 goes in tools/site-data-allow first (the site-data scan reports SSH key material, and reads
+# main's allowlist). Fingerprint of the key below: SHA256:zdE5XRme7gitRrHpOjN0FIMpEO0sx/I4Afmh9N2mu7A
+pvebreakglass-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEZ+BNY/+JQNz4PGmbeZTzIo0xAiqzFr8cOtK3j6mN6e

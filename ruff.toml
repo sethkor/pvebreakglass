@@ -1,0 +1,6 @@
+# ruff (CI's linter, pinned in requirements-dev.txt). pvebreakglass runs on the Proxmox VE node's own Python: Debian
+# 13's 3.13 today; the target stays at 3.11 so the code also runs on Debian 12.
+target-version = "py311"
+line-length = 120
+# bin/pvebreakglass is Python without the .py
+extend-include = ["bin/pvebreakglass"]
