@@ -13,8 +13,8 @@ session never goes unnoticed.
 
 If you know AWS: it's STS `AssumeRole` with an MFA condition, for SSH.
 
-> Status: early. The signer, the node setup, the login watcher and the client are here, with unit tests. No release
-> yet.
+> Status: early. The signer, the node setup, the login watcher and the client are here, with unit tests. Releases are
+> signed and attested: [Install](#install) says how to check one.
 
 **Contents:** [Terms](#terms-used-here) · [How it works](#how-it-works) · [Install](#install) ·
 [Quick start](#quick-start) ·
@@ -605,7 +605,7 @@ first.
 
 ## Tested with
 
-Proxmox VE 9. The tests run on Python 3.11 and 3.13 (Debian 12's and 13's). If you run it on another setup, an issue
+Proxmox VE 9. Version 8 meets the requirements above but hasn't been tested. The tests run on Python 3.11 and 3.13 (Debian 12's and 13's). If you run it on another setup, an issue
 saying whether it worked helps others.
 
 ## AI assistance
