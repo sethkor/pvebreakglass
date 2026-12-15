@@ -32,6 +32,8 @@ When they do open:
 
 `tools/pre-push-site-data.sh` is a pre-push hook that scans the tree and the commits being pushed against your own
 denylist (kept outside the repo, by default `~/.config/pvebreakglass/denylist`). Its header says how to install it.
+It lets a release tag through without `--no-verify`: the tag's commit must already be on the remote's default
+branch (fetch first), and its name and message are scanned like a commit's.
 
 ## Releasing (maintainers)
 
