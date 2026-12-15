@@ -53,7 +53,7 @@ class PrePush(unittest.TestCase):
     def push(self, ref, sha=None, env=None, remote="origin", lref=None):
         lref = lref or ref
         sha = sha or self.rev(lref)
-        r = subprocess.run(["sh", HOOK, remote, "unused-url"], cwd=self.d, env=self.env | (env or {}),
+        r = subprocess.run(["sh", HOOK, remote, "unused-url"], cwd=self.d, check=False, env=self.env | (env or {}),
                            input=f"{lref} {sha} {ref} {ZERO}\n", capture_output=True, text=True)
         return r.returncode, r.stderr
 
