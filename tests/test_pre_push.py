@@ -307,7 +307,7 @@ class PrePushSiteData(unittest.TestCase):
         self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
 
     def test_a_denylisted_word_in_a_binary_file_refuses(self):
-        """A file git takes for binary (it holds NULs) is scanned too, its NULs stripped, as CI's --history does."""
+        """A file git takes for binary (it holds NULs) is scanned too, as --history does; the hook strips its NULs."""
         with open(os.path.join(self.d, "data.bin"), "wb") as f:
             f.write(b"\0\1\2 " + WORD.encode() + b" \0\3\n")
         self.git("add", "data.bin")
