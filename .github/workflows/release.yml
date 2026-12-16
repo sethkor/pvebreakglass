@@ -56,8 +56,10 @@ jobs:
           TAG: ${{ steps.who.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The header goes in through the environment, not -c, so the token isn't on git's command line
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --force --no-tags origin \
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git fetch -q --force --no-tags origin \
             "+refs/tags/$TAG:refs/tags/$TAG" ||
             { echo "::error::no tag $TAG: push the signed tag on main's head first (CONTRIBUTING.md, Releasing)"; exit 1; }
       # This run's checkout is main's, so the script and the signers are main's too

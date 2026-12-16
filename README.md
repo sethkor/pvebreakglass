@@ -607,8 +607,8 @@ first.
 
 ## Tested with
 
-Proxmox VE 9. Version 8 meets the requirements above but hasn't been tested. The tests run on Python 3.11 and 3.13 (Debian 12's and 13's). If you run it on another setup, an issue
-saying whether it worked helps others.
+Proxmox VE 9. Version 8 meets the requirements above but hasn't been tested. The tests run on Python 3.11 and 3.13
+(Debian 12's and 13's). If you run it on another setup, an issue saying whether it worked helps others.
 
 ## Related projects
 
