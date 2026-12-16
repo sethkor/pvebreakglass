@@ -32,8 +32,12 @@ When they do open:
 
 `tools/pre-push-site-data.sh` is a pre-push hook that scans the tree and the commits being pushed against your own
 denylist (kept outside the repo, by default `~/.config/pvebreakglass/denylist`). Its header says how to install it.
-It lets a release tag through without `--no-verify`: the tag's commit must already be on the remote's default
-branch (fetch first), and its name and message are scanned like a commit's.
+A branch must be the checkout's `HEAD`. A release tag (below) passes without `--no-verify` when its commit is already
+on the remote's default branch (fetch first), and its name and the whole tag object (tagger and message included) are
+scanned the same way. Its signature's base64 is left out of the scan only when `git verify-tag` verifies it (an SSH key
+in your local `main`'s `.github/allowed_signers`, so update your `main` first if your key was only just added, or a PGP
+key in your keyring); a PGP signature's armour headers are still scanned. It refuses a tag whose signature doesn't
+verify (showing `git verify-tag`'s own reason), a tag of a tag, and any tag pushed from a coding agent's session.
 
 ## Releasing (maintainers)
 
