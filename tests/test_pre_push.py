@@ -7,6 +7,7 @@ git would give them; nothing is pushed anywhere.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,7 +45,11 @@ class PrePushSiteData(unittest.TestCase):
                 pub = f.read()
             with open(os.path.join(self.d, ".github", "allowed_signers"), "w", encoding="utf-8") as f:
                 f.write(f'release namespaces="git" {pub}')
-            self.git("add", ".github")
+            # main allows its release key, as CONTRIBUTING's "Adding or replacing a key" says, so a branch push's
+            # tree scan passes
+            with open(os.path.join(self.d, "tools", "site-data-allow"), "w", encoding="utf-8") as f:
+                f.write(re.escape(pub.split()[1]) + "\n")
+            self.git("add", ".github", "tools")
         self.git("commit", "-q", "-m", "one")
         self.main = self.head()
         self.git("update-ref", "refs/remotes/origin/main", self.main)
