@@ -34,6 +34,17 @@ class Packaging(unittest.TestCase):
         self.assertIn("uses: $/.github/workflows/ci.yml", read(".github", "workflows", "release.yml"))
         self.assertRegex(read(".github", "workflows", "ci.yml"), r"(?m)^  workflow_call:")
 
+    def test_the_site_data_scan_runs_mains_scanner_and_allowlist(self):
+        # A pull request that weakens tools/scan_site_data.py or adds to tools/site-data-allow can't pass its own scan:
+        # CI runs main's copies, as the pre-push hook does, and never falls back to the checkout's scanner
+        ci = read(".github", "workflows", "ci.yml")
+        run = ci[ci.index("- name: Scan the tree and every commit"):]
+        self.assertIn("git show origin/main:tools/scan_site_data.py", run)
+        self.assertIn("git show origin/main:tools/site-data-allow", run)
+        self.assertIn('python3 -I "$RUNNER_TEMP/scan_site_data.py" --history', run)
+        self.assertNotIn("scanner=tools/scan_site_data.py", ci)
+        self.assertEqual(ci.count("tools/scan_site_data.py"), 1, "main's copy only: no fallback to the checkout's")
+
     def test_version_matches_the_script(self):
         version = read("VERSION").strip()
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")

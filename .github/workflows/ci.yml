@@ -92,15 +92,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The scanner and the allowlist are main's (tools/site-data-allow: what is meant to be published), as in the
-      # pre-push hook, so a branch can neither allow its own finding nor weaken the scan that checks it. The checkout's
-      # scanner is used only while main has none (the change that adds it).
+      # pre-push hook, so a branch can neither allow its own finding nor weaken the scan that checks it. When main's
+      # scanner can't be read (no origin/main in the checkout), the job fails: it never falls back to the branch's.
       - name: Scan the tree and every commit
         run: |
           git show origin/main:tools/site-data-allow > "$RUNNER_TEMP/allow" 2>/dev/null || : > "$RUNNER_TEMP/allow"
-          if git show origin/main:tools/scan_site_data.py > "$RUNNER_TEMP/scan_site_data.py" 2>/dev/null; then
-            scanner=$RUNNER_TEMP/scan_site_data.py
-          else
-            echo "::warning::main has no tools/scan_site_data.py yet: using the checkout's"
-            scanner=tools/scan_site_data.py
-          fi
-          python3 -I "$scanner" --history --allow "$RUNNER_TEMP/allow" .
+          git show origin/main:tools/scan_site_data.py > "$RUNNER_TEMP/scan_site_data.py"
+          python3 -I "$RUNNER_TEMP/scan_site_data.py" --history --allow "$RUNNER_TEMP/allow" .

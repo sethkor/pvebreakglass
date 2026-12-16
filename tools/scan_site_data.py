@@ -3,7 +3,7 @@
 
 Finds addresses, MACs, key material and tokens that must never reach a public repo, plus the site's own
 patterns from a denylist file kept OUTSIDE the repo (a denylist names the site, so it is site data itself).
-Exits 1 on any finding, 2 on a usage error, 0 when clean. Python 3 standard library only.
+Exits 1 on any finding, 2 on a usage error or a scan that couldn't run, 0 when clean. Python 3 standard library only.
 
 Run it through tools/scan-site-data.sh; `--help` lists the options.
 """
@@ -184,10 +184,13 @@ def scan_history(root, site, allow):
     """Every commit on every ref: author, committer, message and the whole patch (removed lines too)."""
     if not is_git(root):
         die(f"scan-site-data: --history: {root} isn't a git work tree")
-    # --text and --cc: a branch's .gitattributes (-diff, binary) mustn't hide old patches, and merges show theirs
-    cmd = ["git", "-C", root, "log", "--all", "-p", "--text", "--cc", "--no-color", "--no-ext-diff", "--no-textconv",
+    # --text and --cc: a branch's .gitattributes (-diff, binary) mustn't hide old patches, and merges show theirs.
+    # core.attributesFile=/dev/null and GIT_ATTR_NOSYSTEM: neither the user's global attributes (*.lock binary) nor
+    # the system-wide attributes file ($(prefix)/etc/gitattributes) can hide a patch either
+    cmd = ["git", "-C", root, "-c", "core.attributesFile=/dev/null", "log", "--all", "-p", "--text", "--cc",
+           "--no-color", "--no-ext-diff", "--no-textconv",
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, env=dict(os.environ, GIT_ATTR_NOSYSTEM="1"))
     hits, commit = 0, "?"
     for raw in proc.stdout:
         line = raw.decode("utf-8", "replace").rstrip("\n")
