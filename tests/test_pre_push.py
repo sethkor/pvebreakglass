@@ -306,6 +306,25 @@ class PrePushSiteData(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", f"about {WORD}")
         self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
 
+    def test_a_denylisted_word_in_a_binary_file_refuses(self):
+        """A file git takes for binary (it holds NULs) is scanned too, its NULs stripped, as CI's --history does."""
+        with open(os.path.join(self.d, "data.bin"), "wb") as f:
+            f.write(b"\0\1\2 " + WORD.encode() + b" \0\3\n")
+        self.git("add", "data.bin")
+        self.git("commit", "-q", "-m", "a binary")
+        self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
+
+    def test_a_gitattributes_doesnt_hide_a_patch(self):
+        with open(os.path.join(self.d, ".gitattributes"), "w", encoding="utf-8") as f:
+            f.write("*.txt -diff\n")
+        with open(os.path.join(self.d, "notes.txt"), "w", encoding="utf-8") as f:
+            f.write(f"built at {WORD}\n")
+        self.git("add", ".gitattributes", "notes.txt")
+        self.git("commit", "-q", "-m", "notes")
+        self.git("rm", "-q", "notes.txt")
+        self.git("commit", "-q", "-m", "gone again")   # the tree is clean: only the log shows it
+        self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
+
     def test_a_local_branch_named_like_the_remote_doesnt_count(self):
         self.git("branch", "origin/main", self.side)   # refs/heads/origin/main, which a short name resolves to first
         sha = self.tag("v0.1.0", self.side, "pvebreakglass v0.1.0")
