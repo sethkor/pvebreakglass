@@ -14,8 +14,8 @@ session never goes unnoticed.
 
 If you know AWS: it's STS `AssumeRole` with an MFA condition, for SSH.
 
-> Status: early. The signer, the node setup, the login watcher and the client are here, with unit tests. Releases are
-> signed and attested: [Install](#install) says how to check one.
+Tested on Proxmox VE 9 ([Tested with](#tested-with)). Releases are signed and attested: [Install](#install) says how
+to check one.
 
 **Contents:** [Terms](#terms-used-here) · [How it works](#how-it-works) · [Install](#install) ·
 [Quick start](#quick-start) ·
@@ -23,6 +23,7 @@ If you know AWS: it's STS `AssumeRole` with an MFA condition, for SSH.
 [What install changes](#what-install-changes-on-a-node) · [Removing it](#removing-it) ·
 [Notifications and audit](#notifications-and-audit) · [Operations](#operations) · [Security model](#security-model) ·
 [Troubleshooting](#troubleshooting) · [Upgrading](#upgrading) · [Tested with](#tested-with) ·
+[Related projects](#related-projects) ·
 [Contributing](#contributing-and-licence)
 
 ## Terms used here
@@ -608,6 +609,13 @@ first.
 
 Proxmox VE 9. Version 8 meets the requirements above but hasn't been tested. The tests run on Python 3.11 and 3.13 (Debian 12's and 13's). If you run it on another setup, an issue
 saying whether it worked helps others.
+
+## Related projects
+
+- [labgate](https://github.com/sethkor/labgate): a gateway that lets an AI agent use your homelab's device APIs
+  (UniFi, Home Assistant, Proxmox VE and Backup Server) without holding their credentials. pvebreakglass is the
+  short-lived root part of its planned ops gateway, published on its own.
+- [pvebakery](https://github.com/sethkor/pvebakery): an image pipeline for Proxmox VE, modelled on EC2 Image Builder.
 
 ## AI assistance
 
