@@ -32,7 +32,7 @@ FAKE_SSH = textwrap.dedent(r'''
     if "M" in flags:
         sys.exit(255 if host in env("FAKE_DOWN").split(",") else 0)
     if "-O" in opts:
-        sys.exit(0)
+        sys.exit(1 if opts["-O"] == ["check"] and host in env("FAKE_MASTER_GONE").split(",") else 0)
     installed, ca = state / f"{host}.installed", state / "ca"
     if cmd == "ping":
         if host in env("FAKE_PING_FAIL").split(","):
@@ -196,6 +196,10 @@ class Setup(unittest.TestCase):
             self.assertEqual(c["opts"]["-i"], [str(self.tmp / ".ssh" / "pvebreakglass")])
             self.assertIn("ControlPath=none", c["opts"]["-o"])
         self.assertIn("ping n2: n2 ok, pvebreakglass", r.stdout)
+        # the key line goes in before install turns SSH passwords off
+        cmds = self.cmds()
+        add = next(i for i, c in enumerate(cmds) if c.startswith("bash -c") and "check=1" not in c)
+        self.assertLess(add, next(i for i, c in enumerate(cmds) if c.startswith(PBG + " install")))
 
         # again: the line is already there, the client config is kept
         r = self.run_setup(*self.key_args(), "--domain", "example.org", "n1", "n2", FAKE_SHARED="1")
@@ -270,6 +274,7 @@ class Setup(unittest.TestCase):
         r = self.run_setup("--config", str(self.config), "n1")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("no CA in this cluster yet: pass --create-ca", r.stdout)
+        self.assertIn("join it to that cluster first", r.stdout)
         self.assertEqual(self.changes(), [])
 
     def test_identity_for_a_cluster_already_set_up(self):
@@ -295,6 +300,15 @@ class Setup(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("n2: install failed", r.stderr)
         self.assertIn("have the new files (step 2) but haven't run install", r.stderr)
+        self.assertIn("no longer take SSH passwords", r.stderr)
+        self.assertIn("use each node's Shell in the Proxmox VE web UI", r.stderr)   # no --key given
+
+    def test_a_closed_master_is_never_replaced_by_a_login(self):
+        r = self.run_setup("--config", str(self.config), "n1", "n2", FAKE_MASTER_GONE="n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the connection to n2 has closed", r.stderr)
+        self.assertFalse([c for c in self.log() if c["host"] == "n2" and c["cmd"] and not c["master"]])
+        self.assertEqual(self.changes(), [])
         self.assertNotIn(PBG + " install", self.cmds("n3"))
 
     def test_one_cluster_per_run(self):

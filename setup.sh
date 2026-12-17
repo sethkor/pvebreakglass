@@ -25,16 +25,18 @@
 #      the same cluster, the config (--config, or each node's own) accepted by this release's pvebreakglass, run from
 #      a temporary directory, a CA already there unless --create-ca (and none with it), and with --key no other line
 #      for that key in authorized_keys. Nothing is changed until every node passes, and you've said yes to the plan.
-#   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node.
+#   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node, and with --key the key's
+#      authorized_keys line (once in the cluster's shared file, and in each node's own file where a node has one),
+#      before install turns SSH passwords off: if a later step fails, enrolling and bg.sh still reach every node.
 #   3. Runs `pvebreakglass install` on every node, with --create-ca on the first node if you gave it.
 #   4. Checks every node: the same CA, sshd trusting it, the watcher active, the same config.
-#   5. With --key: the authorized_keys line (once in the cluster's shared file, and in each node's own file where a
-#      node has one), the client config, a ping of every node with that key (exit 1 if one fails).
+#   5. With --key: the client config, a ping of every node with that key (exit 1 if one fails).
 # It ends by printing the one step it can't do: `pvebreakglass enrol`, in the Proxmox VE web UI's Shell.
 #
 # Running it again is safe: it installs the same files again and runs install again, which leaves sshd alone when
 # nothing changed and restarts the login watcher; a key already in authorized_keys is left alone. It also upgrades:
-# run it from the new release without --config.
+# run it from the new release without --config. A run that stops after step 3 has begun leaves nodes without SSH
+# passwords: it then says how to reach them (the web UI's Shell, or enrol and log in again with --identity).
 # `install` turns SSH passwords off; the connections opened in step 1 stay open through that, so a password login
 # is enough to set up. Works on macOS bash 3.2 and Linux.
 set -uo pipefail
@@ -117,8 +119,15 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# on <index> <remote command>: run it as root on that node, through its master; stdin passes through
-on() { ssh -S "$sockdir/$1" -o ControlMaster=no -o BatchMode=yes "root@$(host "${nodes[$1]}")" "$2"; }
+# alive <index>: that node's master is still open (it closes after 5 idle minutes)
+alive() { ssh -S "$sockdir/$1" -O check "root@$(host "${nodes[$1]}")" 2>/dev/null; }
+
+# on <index> <remote command>: run it as root on that node, through its master, never a login of its own (which after
+# install couldn't use a password, nor --identity); stdin passes through
+on() {
+  alive "$1" || { echo "the connection to ${nodes[$1]} has closed" >&2; return 255; }
+  ssh -S "$sockdir/$1" -o ControlMaster=no -o BatchMode=yes "root@$(host "${nodes[$1]}")" "$2"
+}
 
 # put <index> <local file> <remote path> <mode>: install a file through the master, never readable by others on the way
 put() {
@@ -196,7 +205,8 @@ for i in "${!nodes[@]}"; do
 done
 if (( fail == 0 )); then
   if [[ $ca0 == none* ]] && (( ! create )); then
-    echo "no CA in this cluster yet: pass --create-ca to create it on ${nodes[0]}"; fail=1
+    echo "no CA in this cluster yet: pass --create-ca to create it on ${nodes[0]}, or, if this is a node for a"
+    echo "cluster that already has one, join it to that cluster first"; fail=1
   elif [[ $ca0 != none* ]] && (( create )); then
     echo "the cluster has a CA already ($ca0): leave out --create-ca (README, Rotate the CA, to replace it)"; fail=1
   fi
@@ -225,8 +235,20 @@ if (( ! yes )); then
   read -r -p "Go ahead? [y/N] " a
   [[ $a == [yY]* ]] || die "nothing changed"
 fi
+for i in "${!nodes[@]}"; do
+  alive "$i" || die "nothing changed: the connection to ${nodes[$i]} closed while waiting (5 idle minutes): run setup.sh again"
+done
 
-say "2. Install the files"
+# After install has run on a node, it takes no SSH password: say how to get back in if a later step stops
+locked() {
+  local how="enrol (pvebreakglass enrol, in a node's Shell in the Proxmox VE web UI), then bg.sh sign <code> and run"
+  how+=" setup.sh again with --identity (README, Upgrading)"
+  [[ -n $key ]] || how="use each node's Shell in the Proxmox VE web UI, or add a client key there and $how"
+  die "$1
+The nodes that ran install no longer take SSH passwords. To finish: $how"
+}
+
+say "2. Install the files (and the client key)"
 for i in "${!nodes[@]}"; do
   n=${nodes[$i]}
   on "$i" "install -d -m 755 /etc/pvebreakglass" < /dev/null || die "$n: can't make /etc/pvebreakglass"
@@ -235,13 +257,26 @@ for i in "${!nodes[@]}"; do
   [[ -z $webhook ]] || put "$i" "$webhook" /etc/pvebreakglass/webhook 600 || die "$n: can't install the webhook"
   echo "$n: done"
 done
+if [[ -n $key ]]; then   # before install, so the key reaches every node even if a later step stops
+  script_add="$keyvars check=; $ak"
+  shared=0   # each node's root authorized_keys: the cluster's shared file (one line reaches them all) or its own
+  for i in "${!nodes[@]}"; do
+    if [[ $(on "$i" "readlink -f /root/.ssh/authorized_keys" < /dev/null) == /etc/pve/priv/authorized_keys ]]; then
+      if (( shared )); then echo "${nodes[$i]} key (the shared file): done above"; continue; fi
+      shared=1; printf '%s key (the shared file): ' "${nodes[$i]}"
+    else
+      printf '%s key (its own file): ' "${nodes[$i]}"
+    fi
+    on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: authorized_keys unchanged"
+  done
+fi
 
 say "3. pvebreakglass install"
 for i in "${!nodes[@]}"; do
   c=""; (( i == 0 && create )) && c=" --create-ca"
   echo "-- ${nodes[$i]}: pvebreakglass install$c"
   on "$i" "$pbg install$c" < /dev/null \
-    || die "${nodes[$i]}: install failed (above). The nodes after it have the new files (step 2) but haven't run install"
+    || locked "${nodes[$i]}: install failed (above). The nodes after it have the new files (step 2) but haven't run install"
 done
 
 say "4. Check every node"
@@ -263,22 +298,10 @@ for i in "${!nodes[@]}"; do
     echo "${nodes[$i]}: ok (CA $ca)"
   fi
 done
-(( bad == 0 )) || die "fix the nodes above (pvebreakglass status on each), then run setup.sh again"
+(( bad == 0 )) || locked "fix the nodes above (pvebreakglass status on each)"
 
 if [[ -n $key ]]; then
-  say "5. The client key"
-  script_add="$keyvars check=; $ak"
-  shared=0   # each node's root authorized_keys: the cluster's shared file (one line reaches them all) or its own
-  for i in "${!nodes[@]}"; do
-    if [[ $(on "$i" "readlink -f /root/.ssh/authorized_keys" < /dev/null) == /etc/pve/priv/authorized_keys ]]; then
-      if (( shared )); then echo "${nodes[$i]} (the shared file): done above"; continue; fi
-      shared=1; printf '%s (the shared file): ' "${nodes[$i]}"
-    else
-      printf '%s (its own file): ' "${nodes[$i]}"
-    fi
-    on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: authorized_keys unchanged"
-  done
-
+  say "5. The client"
   client=${BG_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/pvebreakglass/client}
   if [[ -e $client ]]; then
     echo "kept $client (it exists): check its BG_NODES, BG_DOMAIN and BG_SIGN_IDENTITY"
