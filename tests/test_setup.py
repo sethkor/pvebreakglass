@@ -45,14 +45,13 @@ FAKE_SSH = textwrap.dedent(r'''
         print("has-config" if host in env("FAKE_HAS_CONFIG").split(",") else "no-config")
     elif cmd == "mktemp -d":
         print("/tmp/tmp.fake1")
-    elif cmd.startswith("PVEBREAKGLASS_CONFIG=/tmp/tmp.fake1/config python3 /tmp/tmp.fake1/pvebreakglass status"):
-        if env("FAKE_BAD_CONFIG"):
-            print("/tmp/tmp.fake1/config: unknown setting CLIENT_NET"); sys.exit(1)
     elif re.fullmatch(r"(umask 077; )?cat > /tmp/tmp\.fake1/\S+|rm -rf /tmp/tmp\.fake1", cmd):
         pass
     elif m := re.search(r'install -m (\d+) "\$t" (\S+);', cmd):
         (state / (host + m[2].replace("/", "_"))).write_text(m[1] + "\n" + stdin)
     elif "pvebreakglass status" in cmd:
+        if cmd.startswith("PVEBREAKGLASS_CONFIG=") and host in env("FAKE_BAD_CONFIG").split(","):
+            print("config: unknown setting CLIENT_NET"); sys.exit(1)
         print("CA: " + (env("FAKE_CA_" + host) or ca.read_text() if ca.exists() else "none (install --create-ca)"))
         print("sshd trust: " + ("this CA" if installed.exists() else "not installed (run install)"))
         print("watcher: " + ("active" if installed.exists() else "inactive"))
@@ -81,6 +80,7 @@ class Setup(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         (self.tmp / "bin").mkdir()
         (self.tmp / "state").mkdir()
+        (self.tmp / "state" / "ca").write_text("SHA256:fp1")   # a cluster with its CA; test_new_cluster has none
         ssh = self.tmp / "bin" / "ssh"
         ssh.write_text(FAKE_SSH)
         ssh.chmod(0o755)
@@ -115,7 +115,8 @@ class Setup(unittest.TestCase):
         return (self.tmp / "state" / (host + path.replace("/", "_"))).read_text()
 
     def test_new_cluster(self):
-        r = self.run_setup("--config", str(self.config), "n1", "n2", "n3")
+        (self.tmp / "state" / "ca").unlink()
+        r = self.run_setup("--config", str(self.config), "--create-ca", "n1", "n2", "n3")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(PBG + " install --create-ca", self.cmds("n1"))
         for n in ("n2", "n3"):
@@ -227,7 +228,8 @@ class Setup(unittest.TestCase):
     def test_an_agent_only_key_and_a_failed_ping(self):
         (self.tmp / ".ssh" / "pvebreakglass").unlink()
         r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_PING_FAIL="n2")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("failed a ping", r.stderr)
         client = (self.tmp / ".config" / "pvebreakglass" / "client").read_text()
         self.assertIn(f"BG_SIGN_IDENTITY={self.key}\n", client)
         self.assertIn("ping n1: n1 ok", r.stdout)
@@ -242,12 +244,33 @@ class Setup(unittest.TestCase):
         self.assertFalse((self.tmp / ".config" / "pvebreakglass" / "client").exists())
 
     def test_a_config_this_release_refuses_reaches_no_node(self):
-        r = self.run_setup("--config", str(self.config), "n1", "n2", FAKE_BAD_CONFIG="1")
+        r = self.run_setup("--config", str(self.config), "n1", "n2", FAKE_BAD_CONFIG="n1")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("refused by pvebreakglass", r.stdout)
+        self.assertIn("n1: config refused by pvebreakglass", r.stdout)
         self.assertIn("unknown setting CLIENT_NET", r.stdout)
         self.assertEqual(self.changes(), [])
         self.assertIn("rm -rf /tmp/tmp.fake1", self.cmds("n1"))
+        self.assertIn("PVEBREAKGLASS_CONFIG=/tmp/tmp.fake1/config python3 /tmp/tmp.fake1/pvebreakglass status 2>&1",
+                      self.cmds("n1"))
+
+    def test_an_upgrade_checks_each_nodes_own_config(self):
+        (self.tmp / "state" / "log").unlink(missing_ok=True)
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_BAD_CONFIG="n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n2: config refused by pvebreakglass", r.stdout)
+        self.assertIn("PVEBREAKGLASS_CONFIG=/etc/pvebreakglass/config python3 /tmp/tmp.fake1/pvebreakglass status 2>&1",
+                      self.cmds("n2"))
+        self.assertEqual(self.changes(), [])
+
+    def test_a_ca_is_created_only_when_asked(self):
+        r = self.run_setup("--config", str(self.config), "--create-ca", "n1")   # setUp's cluster has one
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the cluster has a CA already (SHA256:fp1)", r.stdout)
+        (self.tmp / "state" / "ca").unlink()
+        r = self.run_setup("--config", str(self.config), "n1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no CA in this cluster yet: pass --create-ca", r.stdout)
+        self.assertEqual(self.changes(), [])
 
     def test_identity_for_a_cluster_already_set_up(self):
         k = self.tmp / "k"

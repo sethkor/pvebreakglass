@@ -11,23 +11,25 @@
 #                     root's authorized_keys, write the client config if there isn't one, and ping every node with it
 #   --as NAME         the name for that key in logs, announcements and certificates (default: client)
 #   --from ADDRS      the addresses that key may be used from (authorized_keys' from=; required with --key)
+#   --create-ca       create the cluster's CA on the first node: only for a cluster without one, and refused
+#                     otherwise (so a second CA can't appear by accident). Without it, a cluster with no CA is refused
 #   --identity FILE   log in to the nodes with this key (and its certificate beside it) only. On a cluster already set
 #                     up, root has no password or standing key left: `bg.sh sign <code>`, then --identity with
-#                     bg.sh's key, $BG_DIR/k (default ${TMPDIR:-/tmp}/pvebreakglass-<uid>/k)
+#                     bg.sh's key, $BG_DIR/k (BG_DIR from the environment or bg.sh's client config; default
+#                     ${TMPDIR:-/tmp}/pvebreakglass-<uid>/k)
 #   --yes             don't ask before changing anything
 #
 # What it does, in order (the README's Manual setup is the same steps by hand):
 #   1. Logs in to every node as root once (one multiplexed SSH connection per node: your key, or the password if root
 #      still has one) and checks each: a Proxmox VE node with python3 3.11 or later, /etc/pve mounted, every node in
-#      the same cluster, the --config file accepted by this release's pvebreakglass (checked on the first node), and
-#      with --key no other line for that key in authorized_keys. Nothing is changed until every node passes, and
-#      you've said yes to the plan.
+#      the same cluster, the config (--config, or each node's own) accepted by this release's pvebreakglass, run from
+#      a temporary directory, a CA already there unless --create-ca (and none with it), and with --key no other line
+#      for that key in authorized_keys. Nothing is changed until every node passes, and you've said yes to the plan.
 #   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node.
-#   3. Runs `pvebreakglass install --create-ca` on the first node if the cluster has no CA yet (`install` there
-#      otherwise), then `pvebreakglass install` on every other node.
+#   3. Runs `pvebreakglass install` on every node, with --create-ca on the first node if you gave it.
 #   4. Checks every node: the same CA, sshd trusting it, the watcher active, the same config.
-#   5. With --key: the authorized_keys line (once if the file is the cluster's shared one, else on every node), the
-#      client config, a ping of every node with that key.
+#   5. With --key: the authorized_keys line (once in the cluster's shared file, and in each node's own file where a
+#      node has one), the client config, a ping of every node with that key (exit 1 if one fails).
 # It ends by printing the one step it can't do: `pvebreakglass enrol`, in the Proxmox VE web UI's Shell.
 #
 # Running it again is safe: it installs the same files again and runs install again, which leaves sshd alone when
@@ -46,7 +48,7 @@ script=$here/bin/pvebreakglass
 pbg=/usr/local/sbin/pvebreakglass
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$script")
 
-domain="" config="" webhook="" key="" as=client from="" identity="" yes=0 nodes=()
+domain="" config="" webhook="" key="" as=client from="" identity="" create=0 yes=0 nodes=()
 while (( $# )); do
   case $1 in
     --domain|--config|--webhook|--key|--as|--from|--identity)
@@ -57,6 +59,7 @@ while (( $# )); do
       esac
       shift 2;;
     --yes) yes=1; shift;;
+    --create-ca) create=1; shift;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;;
     -*) die "unknown option $1 (--help)";;
     *) nodes+=("$1"); shift;;
@@ -101,7 +104,7 @@ fi
 host() { if [[ -n $domain ]]; then echo "$1.$domain"; else echo "$1"; fi; }
 
 # One master connection per node, in a short private directory (a socket path is at most 104 bytes on macOS); each
-# closes after 30 idle minutes even if this script is killed before its cleanup
+# closes after 5 idle minutes even if this script is killed before its cleanup
 sockdir=$(mktemp -d /tmp/pbgsetup.XXXXXX) || die "can't make a directory in /tmp"
 opened=()
 cleanup() {
@@ -142,7 +145,7 @@ for i in "${!nodes[@]}"; do
   h=$(host "${nodes[$i]}")
   echo "root@$h"
   if [[ -t 0 ]]; then batch=no; else batch=yes; fi   # at a terminal ssh may ask: a new host key, a password
-  ssh -fNM -S "$sockdir/$i" ${identity:+-i "$identity" -o IdentitiesOnly=yes} -o ServerAliveInterval=30 -o ControlPersist=30m -o BatchMode=$batch "root@$h" \
+  ssh -fNM -S "$sockdir/$i" ${identity:+-i "$identity" -o IdentitiesOnly=yes} -o ServerAliveInterval=30 -o ControlPersist=5m -o BatchMode=$batch "root@$h" \
     || die "can't log in to root@$h (check the name, then: ssh root@$h)"
   opened+=("$i")
 done
@@ -173,16 +176,30 @@ for i in "${!nodes[@]}"; do
   fi
   echo "${nodes[$i]}: ok"
 done
-if (( fail == 0 )) && [[ -n $config ]]; then   # this release's pvebreakglass must accept the config, before any node gets it
-  d=$(on 0 "mktemp -d" < /dev/null)
-  [[ $d =~ ^/[A-Za-z0-9/._-]+$ ]] || die "${nodes[0]}: mktemp -d failed"
-  if on 0 "cat > $d/pvebreakglass" < "$script" && on 0 "umask 077; cat > $d/config" < "$config" \
-    && out=$(on 0 "PVEBREAKGLASS_CONFIG=$d/config python3 $d/pvebreakglass status 2>&1 >/dev/null" < /dev/null); then
-    echo "$config: accepted"
-  else
-    echo "$config: refused by pvebreakglass $version: $out"; fail=1
+# This release's pvebreakglass, from a temporary directory, must accept the config each node will have (--config, or
+# its own), before any node gets the new script; its status on the first node also says whether there's a CA
+ca0=""
+for i in "${!nodes[@]}"; do
+  (( fail == 0 )) || break
+  n=${nodes[$i]} cf=/etc/pvebreakglass/config ok=1 out=""
+  d=$(on "$i" "mktemp -d" < /dev/null)
+  [[ $d =~ ^/[A-Za-z0-9/._-]+$ ]] || die "$n: mktemp -d failed"
+  on "$i" "cat > $d/pvebreakglass" < "$script" || ok=0
+  if [[ -n $config ]]; then cf=$d/config; on "$i" "umask 077; cat > $cf" < "$config" || ok=0; fi
+  if (( ok )); then out=$(on "$i" "PVEBREAKGLASS_CONFIG=$cf python3 $d/pvebreakglass status 2>&1" < /dev/null) || ok=0; fi
+  on "$i" "rm -rf $d" < /dev/null
+  if (( ! ok )); then
+    echo "$n: config refused by pvebreakglass $version: $(tail -n 1 <<< "$out")"; fail=1; continue
   fi
-  on 0 "rm -rf $d" < /dev/null
+  (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
+  echo "$n: config accepted"
+done
+if (( fail == 0 )); then
+  if [[ $ca0 == none* ]] && (( ! create )); then
+    echo "no CA in this cluster yet: pass --create-ca to create it on ${nodes[0]}"; fail=1
+  elif [[ $ca0 != none* ]] && (( create )); then
+    echo "the cluster has a CA already ($ca0): leave out --create-ca (README, Rotate the CA, to replace it)"; fail=1
+  fi
 fi
 (( fail == 0 )) || die "nothing changed: fix the nodes above, then run setup.sh again"
 
@@ -191,8 +208,12 @@ echo "- install bin/pvebreakglass as /usr/local/sbin/pvebreakglass on ${nodes[*]
 if [[ -n $config ]]; then echo "- install $config as /etc/pvebreakglass/config on every node"
 else echo "- keep each node's /etc/pvebreakglass/config"; fi
 [[ -z $webhook ]] || echo "- install $webhook as /etc/pvebreakglass/webhook (root only) on every node"
-echo "- ${nodes[0]}: pvebreakglass install, with --create-ca if the cluster has no CA yet"
-(( ${#nodes[@]} == 1 )) || echo "- ${nodes[*]:1}: pvebreakglass install"
+if (( create )); then
+  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA)"
+  (( ${#nodes[@]} == 1 )) || echo "- ${nodes[*]:1}: pvebreakglass install"
+else
+  echo "- ${nodes[*]}: pvebreakglass install (the cluster's CA: $ca0)"
+fi
 echo "  (SSH by key or certificate only for root, no SSH passwords for anyone, unless the config sets ROOT_KEY_ONLY=0)"
 echo "- check every node: the same CA, sshd trusting it, the watcher active, the same config"
 if [[ -n $key ]]; then
@@ -216,10 +237,8 @@ for i in "${!nodes[@]}"; do
 done
 
 say "3. pvebreakglass install"
-st=$(on 0 "$pbg status" < /dev/null) || die "${nodes[0]}: pvebreakglass status failed: $st"
-if grep -q '^CA: none' <<< "$st"; then create=" --create-ca"; else create=""; fi
 for i in "${!nodes[@]}"; do
-  c=""; (( i == 0 )) && c=$create
+  c=""; (( i == 0 && create )) && c=" --create-ca"
   echo "-- ${nodes[$i]}: pvebreakglass install$c"
   on "$i" "$pbg install$c" < /dev/null \
     || die "${nodes[$i]}: install failed (above). The nodes after it have the new files (step 2) but haven't run install"
@@ -249,13 +268,14 @@ done
 if [[ -n $key ]]; then
   say "5. The client key"
   script_add="$keyvars check=; $ak"
-  if [[ $(on 0 "readlink -f /root/.ssh/authorized_keys" < /dev/null) == /etc/pve/priv/authorized_keys ]]; then
-    targets=(0); echo "root's authorized_keys is the cluster's shared file: one line reaches every node"
-  else
-    targets=("${!nodes[@]}"); echo "root's authorized_keys isn't shared here: adding the line on every node"
-  fi
-  for i in "${targets[@]}"; do
-    printf '%s: ' "${nodes[$i]}"
+  shared=0   # each node's root authorized_keys: the cluster's shared file (one line reaches them all) or its own
+  for i in "${!nodes[@]}"; do
+    if [[ $(on "$i" "readlink -f /root/.ssh/authorized_keys" < /dev/null) == /etc/pve/priv/authorized_keys ]]; then
+      if (( shared )); then echo "${nodes[$i]} (the shared file): done above"; continue; fi
+      shared=1; printf '%s (the shared file): ' "${nodes[$i]}"
+    else
+      printf '%s (its own file): ' "${nodes[$i]}"
+    fi
     on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: authorized_keys unchanged"
   done
 
@@ -270,11 +290,13 @@ if [[ -n $key ]]; then
     } > "$client" && echo "wrote $client"
   fi
 
+  pingfail=0
   for n in "${nodes[@]}"; do
     out=$(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ControlPath=none -i "$ident" "root@$(host "$n")" ping \
       < /dev/null 2>&1)
     if [[ $out == *" ok, pvebreakglass "* ]]; then echo "ping $n: $out"
-    else echo "ping $n failed: $out (is this machine within --from and CLIENT_NETS? is the key in ssh-agent?)"; fi
+    else echo "ping $n failed: $out (is this machine within --from and CLIENT_NETS? is the key in ssh-agent?)"
+      pingfail=1; fi
   done
 fi
 
@@ -288,3 +310,4 @@ Then put client/bg.sh on your PATH and sign in (README, First sign-in).
 If you gave root a key of your own just for this, remove it from root's authorized_keys now: from here on, root is
 reached by break-glass.
 EOF
+(( ! ${pingfail:-0} )) || { echo "setup: the nodes are set up, but the client key failed a ping (above)" >&2; exit 1; }
