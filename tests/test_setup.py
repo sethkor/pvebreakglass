@@ -307,6 +307,15 @@ class Setup(unittest.TestCase):
         self.assertIn("use each node's Shell in the Proxmox VE web UI", r.stderr)   # no --key given
         self.assertNotIn(PBG + " install", self.cmds("n3"))
 
+    def test_a_stopped_identity_run_doesnt_say_to_enrol(self):
+        """An --identity run signed in with break-glass: the cluster is enrolled already."""
+        k = self.tmp / "k"
+        k.write_text("key\n")
+        r = self.run_setup("--identity", str(k), *self.key_args(), "n1", "n2", FAKE_INSTALL_FAIL="n2")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("To finish: bg.sh sign <code> and run setup.sh again with --identity", r.stderr)
+        self.assertNotIn("pvebreakglass enrol", r.stderr)
+
     def test_a_stopped_run_leaves_the_client_able_to_sign(self):
         """With --key, the key line and the client config are in place before install, so bg.sh can finish."""
         r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_INSTALL_FAIL="n2")

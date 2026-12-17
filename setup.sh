@@ -245,8 +245,9 @@ done
 
 # After install has run on a node, it takes no SSH password: say how to get back in if a later step stops
 locked() {
-  local how="enrol (pvebreakglass enrol, in a node's Shell in the Proxmox VE web UI), then bg.sh sign <code> and run"
-  how+=" setup.sh again with --identity (README, Upgrading)"
+  local how="bg.sh sign <code> and run setup.sh again with --identity (README, Upgrading)"
+  # an --identity run already signed in with break-glass, so the cluster is enrolled
+  [[ -n $identity ]] || how="enrol (pvebreakglass enrol, in a node's Shell in the Proxmox VE web UI), then $how"
   [[ -n $key ]] || how="use each node's Shell in the Proxmox VE web UI, or add a client key there and $how"
   if (( create )); then
     how+=". If ${nodes[0]}'s install --create-ca failed, first check pvebreakglass status in its Shell: with no CA,"
