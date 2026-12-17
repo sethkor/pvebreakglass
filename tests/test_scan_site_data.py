@@ -22,17 +22,21 @@ def coloned(*parts):
 
 
 class ScanSiteData(unittest.TestCase):
-    def scan(self, content, *args, history=False):
+    def scan(self, content, *args, history=False, env=None, control=None):
+        """env: more environment for git and the scanner; control(d, env): called on the repo before the scan."""
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "f.txt"), "w") as f:
                 f.write(content)
+            env = dict(os.environ, **(env or {}))
             if history:
-                env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
-                           GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
+                genv = dict(env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
                 for c in (["init", "-q"], ["add", "f.txt"], ["commit", "-qm", "one"], ["rm", "-q", "f.txt"],
                           ["commit", "-qm", "two"]):
-                    subprocess.run(["git", "-C", d, *c], check=True, env=env)
-            r = subprocess.run(["bash", SCAN, *args, d], check=False, capture_output=True, text=True)
+                    subprocess.run(["git", "-C", d, *c], check=True, env=genv)
+            if control:
+                control(d, env)
+            r = subprocess.run(["bash", SCAN, *args, d], check=False, capture_output=True, text=True, env=env)
             return r.returncode, r.stdout
 
     def assertHit(self, content, category, *args):
@@ -111,6 +115,27 @@ class ScanSiteData(unittest.TestCase):
 
     def test_history_finds_removed_lines(self):
         code, out = self.scan(f"gone {dotted(10, 3, 3, 3)}\n", "--history", history=True)
+        self.assertEqual(code, 1, out)
+        self.assertIn("history ", out)
+
+    def test_history_ignores_global_attributes(self):
+        """A global attributes file can't hide a patch from --history: a diff driver whose textconv prints nothing
+        would empty it, so scan_history runs git log with core.attributesFile=/dev/null."""
+        ip = dotted(10, 3, 3, 3)
+        with tempfile.TemporaryDirectory() as t:
+            attrs, cfg = os.path.join(t, "attributes"), os.path.join(t, "gitconfig")
+            with open(attrs, "w") as f:
+                f.write("* diff=hide\n")
+            with open(cfg, "w") as f:
+                f.write(f'[core]\n\tattributesFile = {attrs}\n[diff "hide"]\n\ttextconv = true\n')
+
+            def control(d, env):   # with that config a plain log hides the address: the scan below must not
+                log = subprocess.run(["git", "-C", d, "log", "-p", "--text"], check=True, env=env,
+                                     capture_output=True, text=True).stdout
+                self.assertNotIn(ip, log)
+
+            code, out = self.scan(f"gone {ip}\n", "--history", history=True,
+                                  env={"GIT_CONFIG_GLOBAL": cfg, "GIT_CONFIG_NOSYSTEM": "1"}, control=control)
         self.assertEqual(code, 1, out)
         self.assertIn("history ", out)
 
