@@ -25,12 +25,13 @@
 #      the same cluster, the config (--config, or each node's own) accepted by this release's pvebreakglass, run from
 #      a temporary directory, a CA already there unless --create-ca (and none with it), and with --key no other line
 #      for that key in authorized_keys. Nothing is changed until every node passes, and you've said yes to the plan.
-#   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node, and with --key the key's
-#      authorized_keys line (once in the cluster's shared file, and in each node's own file where a node has one),
-#      before install turns SSH passwords off: if a later step fails, enrolling and bg.sh still reach every node.
+#   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node. With --key, also the
+#      key's authorized_keys line (once in the cluster's shared file, and in each node's own file where a node has
+#      one) and the client config if there isn't one, before install turns SSH passwords off: if a later step fails,
+#      enrolling and bg.sh still reach every node.
 #   3. Runs `pvebreakglass install` on every node, with --create-ca on the first node if you gave it.
 #   4. Checks every node: the same CA, sshd trusting it, the watcher active, the same config.
-#   5. With --key: the client config, a ping of every node with that key (exit 1 if one fails).
+#   5. With --key: a ping of every node with that key (exit 1 if one fails).
 # It ends by printing the one step it can't do: `pvebreakglass enrol`, in the Proxmox VE web UI's Shell.
 #
 # Running it again is safe: it installs the same files again and runs install again, which leaves sshd alone when
@@ -219,6 +220,10 @@ echo "- install bin/pvebreakglass as /usr/local/sbin/pvebreakglass on ${nodes[*]
 if [[ -n $config ]]; then echo "- install $config as /etc/pvebreakglass/config on every node"
 else echo "- keep each node's /etc/pvebreakglass/config"; fi
 [[ -z $webhook ]] || echo "- install $webhook as /etc/pvebreakglass/webhook (root only) on every node"
+if [[ -n $key ]]; then
+  echo "- add to root's authorized_keys: $keyline"
+  echo "- write the client config if there isn't one"
+fi
 if (( create )); then
   echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA)"
   (( ${#nodes[@]} == 1 )) || echo "- ${nodes[*]:1}: pvebreakglass install"
@@ -227,10 +232,7 @@ else
 fi
 echo "  (SSH by key or certificate only for root, no SSH passwords for anyone, unless the config sets ROOT_KEY_ONLY=0)"
 echo "- check every node: the same CA, sshd trusting it, the watcher active, the same config"
-if [[ -n $key ]]; then
-  echo "- add to root's authorized_keys: $keyline"
-  echo "- write the client config if there isn't one, and ping every node with $key's key"
-fi
+[[ -z $key ]] || echo "- ping every node with $key's key"
 if (( ! yes )); then
   [[ -t 0 ]] || die "not a terminal: pass --yes to go ahead without asking"
   read -r -p "Go ahead? [y/N] " a
@@ -249,8 +251,10 @@ locked() {
     how+=". If ${nodes[0]}'s install --create-ca failed, first check pvebreakglass status in its Shell: with no CA,"
     how+=" nothing can be signed"
   fi
+  (( ! create )) || how+=". Once the CA exists, leave out --create-ca: a run with it is refused then"
   die "$1
-The nodes that ran install no longer take SSH passwords. To finish: $how"
+The nodes that ran install may no longer take SSH passwords (install turns them off unless ROOT_KEY_ONLY=0, and
+only once its own checks pass). To finish: $how"
 }
 
 say "2. Install the files (and the client key)"
