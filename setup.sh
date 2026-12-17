@@ -11,13 +11,17 @@
 #                     root's authorized_keys, write the client config if there isn't one, and ping every node with it
 #   --as NAME         the name for that key in logs, announcements and certificates (default: client)
 #   --from ADDRS      the addresses that key may be used from (authorized_keys' from=; required with --key)
+#   --identity FILE   log in to the nodes with this key (and its certificate beside it) only. On a cluster already set
+#                     up, root has no password or standing key left: `bg.sh sign <code>`, then --identity with
+#                     bg.sh's key, $BG_DIR/k (default ${TMPDIR:-/tmp}/pvebreakglass-<uid>/k)
 #   --yes             don't ask before changing anything
 #
 # What it does, in order (the README's Manual setup is the same steps by hand):
 #   1. Logs in to every node as root once (one multiplexed SSH connection per node: your key, or the password if root
 #      still has one) and checks each: a Proxmox VE node with python3 3.11 or later, /etc/pve mounted, every node in
-#      the same cluster, and with --key no other line for that key in authorized_keys. Nothing is changed until every
-#      node passes, and you've said yes to the plan.
+#      the same cluster, the --config file accepted by this release's pvebreakglass (checked on the first node), and
+#      with --key no other line for that key in authorized_keys. Nothing is changed until every node passes, and
+#      you've said yes to the plan.
 #   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node.
 #   3. Runs `pvebreakglass install --create-ca` on the first node if the cluster has no CA yet (`install` there
 #      otherwise), then `pvebreakglass install` on every other node.
@@ -42,14 +46,14 @@ script=$here/bin/pvebreakglass
 pbg=/usr/local/sbin/pvebreakglass
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$script")
 
-domain="" config="" webhook="" key="" as=client from="" yes=0 nodes=()
+domain="" config="" webhook="" key="" as=client from="" identity="" yes=0 nodes=()
 while (( $# )); do
   case $1 in
-    --domain|--config|--webhook|--key|--as|--from)
+    --domain|--config|--webhook|--key|--as|--from|--identity)
       (( $# >= 2 )) || die "$1 needs a value"
       case $1 in
         --domain) domain=$2;; --config) config=$2;; --webhook) webhook=$2;;
-        --key) key=$2;; --as) as=$2;; --from) from=$2;;
+        --key) key=$2;; --as) as=$2;; --from) from=$2;; --identity) identity=$2;;
       esac
       shift 2;;
     --yes) yes=1; shift;;
@@ -65,10 +69,11 @@ for n in "${nodes[@]}"; do
 done
 [[ -z $domain || $domain =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "--domain '$domain' isn't a domain name"
 [[ -z $config || -f $config ]] || die "--config $config: no such file"
+[[ -z $identity || -f $identity ]] || die "--identity $identity: no such file (bg.sh sign <code> first?)"
 [[ -z $webhook || -s $webhook ]] || die "--webhook $webhook: no such file, or empty"
 if [[ -n $config ]]; then
   grep -Eq '^[[:space:]]*CLIENT_NETS=' "$config" || die "$config sets no CLIENT_NETS"
-  if [[ -n $webhook ]] && ! grep -Eq '^[[:space:]]*NOTIFY_WEBHOOK_FILE=/etc/pvebreakglass/webhook[[:space:]]*$' "$config"
+  if [[ -n $webhook ]] && ! grep -Eq '^[[:space:]]*NOTIFY_WEBHOOK_FILE=["'"'"']?/etc/pvebreakglass/webhook["'"'"']?[[:space:]]*$' "$config"
   then
     die "--webhook given, but $config doesn't set NOTIFY_WEBHOOK_FILE=/etc/pvebreakglass/webhook"
   fi
@@ -137,7 +142,7 @@ for i in "${!nodes[@]}"; do
   h=$(host "${nodes[$i]}")
   echo "root@$h"
   if [[ -t 0 ]]; then batch=no; else batch=yes; fi   # at a terminal ssh may ask: a new host key, a password
-  ssh -fNM -S "$sockdir/$i" -o ServerAliveInterval=30 -o ControlPersist=30m -o BatchMode=$batch "root@$h" \
+  ssh -fNM -S "$sockdir/$i" ${identity:+-i "$identity" -o IdentitiesOnly=yes} -o ServerAliveInterval=30 -o ControlPersist=30m -o BatchMode=$batch "root@$h" \
     || die "can't log in to root@$h (check the name, then: ssh root@$h)"
   opened+=("$i")
 done
@@ -168,6 +173,17 @@ for i in "${!nodes[@]}"; do
   fi
   echo "${nodes[$i]}: ok"
 done
+if (( fail == 0 )) && [[ -n $config ]]; then   # this release's pvebreakglass must accept the config, before any node gets it
+  d=$(on 0 "mktemp -d" < /dev/null)
+  [[ $d =~ ^/[A-Za-z0-9/._-]+$ ]] || die "${nodes[0]}: mktemp -d failed"
+  if on 0 "cat > $d/pvebreakglass" < "$script" && on 0 "umask 077; cat > $d/config" < "$config" \
+    && out=$(on 0 "PVEBREAKGLASS_CONFIG=$d/config python3 $d/pvebreakglass status 2>&1 >/dev/null" < /dev/null); then
+    echo "$config: accepted"
+  else
+    echo "$config: refused by pvebreakglass $version: $out"; fail=1
+  fi
+  on 0 "rm -rf $d" < /dev/null
+fi
 (( fail == 0 )) || die "nothing changed: fix the nodes above, then run setup.sh again"
 
 say "Plan (pvebreakglass $version)"
@@ -205,7 +221,8 @@ if grep -q '^CA: none' <<< "$st"; then create=" --create-ca"; else create=""; fi
 for i in "${!nodes[@]}"; do
   c=""; (( i == 0 )) && c=$create
   echo "-- ${nodes[$i]}: pvebreakglass install$c"
-  on "$i" "$pbg install$c" < /dev/null || die "${nodes[$i]}: install failed (above); nodes after it weren't touched"
+  on "$i" "$pbg install$c" < /dev/null \
+    || die "${nodes[$i]}: install failed (above). The nodes after it have the new files (step 2) but haven't run install"
 done
 
 say "4. Check every node"

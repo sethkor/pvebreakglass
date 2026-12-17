@@ -43,6 +43,13 @@ FAKE_SSH = textwrap.dedent(r'''
             print("not a Proxmox VE node (no pveversion)"); sys.exit(1)
         print("cluster=" + env("FAKE_CLUSTER_" + host, "lab"))
         print("has-config" if host in env("FAKE_HAS_CONFIG").split(",") else "no-config")
+    elif cmd == "mktemp -d":
+        print("/tmp/tmp.fake1")
+    elif cmd.startswith("PVEBREAKGLASS_CONFIG=/tmp/tmp.fake1/config python3 /tmp/tmp.fake1/pvebreakglass status"):
+        if env("FAKE_BAD_CONFIG"):
+            print("/tmp/tmp.fake1/config: unknown setting CLIENT_NET"); sys.exit(1)
+    elif re.fullmatch(r"(umask 077; )?cat > /tmp/tmp\.fake1/\S+|rm -rf /tmp/tmp\.fake1", cmd):
+        pass
     elif m := re.search(r'install -m (\d+) "\$t" (\S+);', cmd):
         (state / (host + m[2].replace("/", "_"))).write_text(m[1] + "\n" + stdin)
     elif "pvebreakglass status" in cmd:
@@ -234,10 +241,37 @@ class Setup(unittest.TestCase):
         self.assertIn(f"kept {mine}", r.stdout)
         self.assertFalse((self.tmp / ".config" / "pvebreakglass" / "client").exists())
 
+    def test_a_config_this_release_refuses_reaches_no_node(self):
+        r = self.run_setup("--config", str(self.config), "n1", "n2", FAKE_BAD_CONFIG="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("refused by pvebreakglass", r.stdout)
+        self.assertIn("unknown setting CLIENT_NET", r.stdout)
+        self.assertEqual(self.changes(), [])
+        self.assertIn("rm -rf /tmp/tmp.fake1", self.cmds("n1"))
+
+    def test_identity_for_a_cluster_already_set_up(self):
+        k = self.tmp / "k"
+        k.write_text("key\n")
+        r = self.run_setup("--identity", str(k), "n1", "n2", FAKE_HAS_CONFIG="n1,n2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        masters = [c for c in self.log() if c["master"]]
+        self.assertEqual(len(masters), 2)
+        for c in masters:
+            self.assertEqual(c["opts"]["-i"], [str(k)])
+            self.assertIn("IdentitiesOnly=yes", c["opts"]["-o"])
+
+    def test_a_quoted_webhook_file_setting(self):
+        hook = self.tmp / "webhook"
+        hook.write_text("https://chat.example.org/hooks/x\n")
+        self.config.write_text('CLIENT_NETS=192.0.2.0/24\nNOTIFY_WEBHOOK_FILE="/etc/pvebreakglass/webhook"\n')
+        r = self.run_setup("--config", str(self.config), "--webhook", str(hook), "n1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_install_failing_stops_at_that_node(self):
         r = self.run_setup("--config", str(self.config), "n1", "n2", "n3", FAKE_INSTALL_FAIL="n2")
         self.assertEqual(r.returncode, 2)
         self.assertIn("n2: install failed", r.stderr)
+        self.assertIn("have the new files (step 2) but haven't run install", r.stderr)
         self.assertNotIn(PBG + " install", self.cmds("n3"))
 
     def test_one_cluster_per_run(self):
@@ -261,7 +295,7 @@ class Setup(unittest.TestCase):
                      ("--key", str(self.key), "--from", "192.0.2.10", "--as", "Alice", "n1"),
                      ("--config", str(self.config), "--webhook", str(self.tmp / "empty"), "n1"),
                      ("--as", "alice", "n1"), ("--key", str(self.config), "--from", "192.0.2.10", "n1"),
-                     ("--frob", "n1")):
+                     ("--identity", str(self.tmp / "nokey"), "n1"), ("--frob", "n1")):
             with self.subTest(args=args):
                 r = self.run_setup(*args)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
