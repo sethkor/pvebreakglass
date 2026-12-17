@@ -325,6 +325,27 @@ class PrePushSiteData(unittest.TestCase):
         self.git("commit", "-q", "-m", "gone again")   # the tree is clean: only the log shows it
         self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
 
+    def test_a_global_attributes_file_doesnt_hide_a_patch(self):
+        """A maintainer's global attributes can't hide a patch. A diff driver whose textconv prints nothing
+        empties it in a plain git log -p --text; the hook stops that twice over: --no-textconv turns such drivers
+        off, and gitlog()'s core.attributesFile=/dev/null (GIT_ATTR_NOSYSTEM for the system-wide file) doesn't read
+        the file at all. Either alone keeps this test passing; it fails only if both go."""
+        attrs, cfg = os.path.join(self.t, "attributes"), os.path.join(self.t, "gitconfig")
+        with open(attrs, "w", encoding="utf-8") as f:
+            f.write("* diff=hide\n")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(f'[core]\n\tattributesFile = {attrs}\n[diff "hide"]\n\ttextconv = true\n')
+        with open(os.path.join(self.d, "notes.txt"), "w", encoding="utf-8") as f:
+            f.write(f"built at {WORD}\n")
+        self.git("add", "notes.txt")
+        self.git("commit", "-q", "-m", "notes")
+        self.git("rm", "-q", "notes.txt")
+        self.git("commit", "-q", "-m", "gone again")   # the tree is clean: only the log shows it
+        # the control: with that config a plain log hides the word, so the test below would catch the hook doing so
+        self.assertNotIn(WORD, self.git("log", "-p", "--text", GIT_CONFIG_GLOBAL=cfg))
+        self.assertIn(WORD, self.git("log", "-p", "--text"))
+        self.assertRefused([("refs/heads/main", self.head())], "site-pattern", GIT_CONFIG_GLOBAL=cfg)
+
     def test_a_local_branch_named_like_the_remote_doesnt_count(self):
         self.git("branch", "origin/main", self.side)   # refs/heads/origin/main, which a short name resolves to first
         sha = self.tag("v0.1.0", self.side, "pvebreakglass v0.1.0")
