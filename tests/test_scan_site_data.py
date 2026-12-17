@@ -119,8 +119,11 @@ class ScanSiteData(unittest.TestCase):
         self.assertIn("history ", out)
 
     def test_history_ignores_global_attributes(self):
-        """A global attributes file can't hide a patch from --history: a diff driver whose textconv prints nothing
-        would empty it, so scan_history runs git log with core.attributesFile=/dev/null."""
+        """A global attributes file can't hide a patch from --history. A diff driver whose textconv prints nothing
+        empties it in a plain git log -p --text; scan_history stops that twice over: --no-textconv turns such drivers
+        off, and core.attributesFile=/dev/null doesn't read the file at all (defence in depth: no attribute is known to
+        hide a patch past --text, --no-textconv and --no-ext-diff). Either alone keeps this test passing; it fails only
+        if both go."""
         ip = dotted(10, 3, 3, 3)
         with tempfile.TemporaryDirectory() as t:
             attrs, cfg = os.path.join(t, "attributes"), os.path.join(t, "gitconfig")

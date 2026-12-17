@@ -326,8 +326,10 @@ class PrePushSiteData(unittest.TestCase):
         self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
 
     def test_a_global_attributes_file_doesnt_hide_a_patch(self):
-        """A maintainer's global attributes can't hide a patch: a diff driver whose textconv prints nothing would empty
-        it, so the hook's gitlog() runs with core.attributesFile=/dev/null (the system-wide file: GIT_ATTR_NOSYSTEM)."""
+        """A maintainer's global attributes can't hide a patch. A diff driver whose textconv prints nothing empties it in
+        a plain git log -p --text; the hook stops that twice over: --no-textconv turns such drivers off, and gitlog()'s
+        core.attributesFile=/dev/null (GIT_ATTR_NOSYSTEM for the system-wide file) doesn't read the file at all. Either
+        alone keeps this test passing; it fails only if both go."""
         attrs, cfg = os.path.join(self.t, "attributes"), os.path.join(self.t, "gitconfig")
         with open(attrs, "w", encoding="utf-8") as f:
             f.write("* diff=hide\n")
