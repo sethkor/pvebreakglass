@@ -123,10 +123,11 @@ trap 'exit 130' INT TERM
 alive() { ssh -S "$sockdir/$1" -O check "root@$(host "${nodes[$1]}")" 2>/dev/null; }
 
 # on <index> <remote command>: run it as root on that node, through its master, never a login of its own (which after
-# install couldn't use a password, nor --identity); stdin passes through
+# install couldn't use a password, nor --identity; ProxyCommand=false makes one fail, if the master closes just after
+# the check, as it applies only to a new connection); stdin passes through
 on() {
   alive "$1" || { echo "the connection to ${nodes[$1]} has closed" >&2; return 255; }
-  ssh -S "$sockdir/$1" -o ControlMaster=no -o BatchMode=yes "root@$(host "${nodes[$1]}")" "$2"
+  ssh -S "$sockdir/$1" -o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false "root@$(host "${nodes[$1]}")" "$2"
 }
 
 # put <index> <local file> <remote path> <mode>: install a file through the master, never readable by others on the way
@@ -244,6 +245,10 @@ locked() {
   local how="enrol (pvebreakglass enrol, in a node's Shell in the Proxmox VE web UI), then bg.sh sign <code> and run"
   how+=" setup.sh again with --identity (README, Upgrading)"
   [[ -n $key ]] || how="use each node's Shell in the Proxmox VE web UI, or add a client key there and $how"
+  if (( create )); then
+    how+=". If ${nodes[0]}'s install --create-ca failed, first check pvebreakglass status in its Shell: with no CA,"
+    how+=" nothing can be signed"
+  fi
   die "$1
 The nodes that ran install no longer take SSH passwords. To finish: $how"
 }
@@ -269,6 +274,17 @@ if [[ -n $key ]]; then   # before install, so the key reaches every node even if
     fi
     on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: authorized_keys unchanged"
   done
+  # the client config too, so bg.sh works if a later step stops
+  client=${BG_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/pvebreakglass/client}
+  if [[ -e $client ]]; then
+    echo "kept $client (it exists): check its BG_NODES, BG_DOMAIN and BG_SIGN_IDENTITY"
+  else
+    mkdir -p "$(dirname "$client")" && {
+      echo "BG_NODES=\"${nodes[*]}\""
+      [[ -z $domain ]] || echo "BG_DOMAIN=$domain"
+      echo "BG_SIGN_IDENTITY=$ident"
+    } > "$client" && echo "wrote $client"
+  fi
 fi
 
 say "3. pvebreakglass install"
@@ -301,18 +317,7 @@ done
 (( bad == 0 )) || locked "fix the nodes above (pvebreakglass status on each)"
 
 if [[ -n $key ]]; then
-  say "5. The client"
-  client=${BG_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/pvebreakglass/client}
-  if [[ -e $client ]]; then
-    echo "kept $client (it exists): check its BG_NODES, BG_DOMAIN and BG_SIGN_IDENTITY"
-  else
-    mkdir -p "$(dirname "$client")" && {
-      echo "BG_NODES=\"${nodes[*]}\""
-      [[ -z $domain ]] || echo "BG_DOMAIN=$domain"
-      echo "BG_SIGN_IDENTITY=$ident"
-    } > "$client" && echo "wrote $client"
-  fi
-
+  say "5. Ping every node with the client key"
   pingfail=0
   for n in "${nodes[@]}"; do
     out=$(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ControlPath=none -i "$ident" "root@$(host "$n")" ping \

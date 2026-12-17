@@ -189,8 +189,8 @@ which can't prompt.
 - It installs the script, the config and the webhook file on every node, runs `pvebreakglass install` on every node,
   and checks they all have the same CA and config, sshd trusting it and the login watcher running.
 - With `--key`: it adds the key's forced-command line to root's `authorized_keys` (what it says is in
-  [Manual setup, step 4](#4-give-a-client-its-key)) before `install` runs anywhere, writes
-  `~/.config/pvebreakglass/client` if you don't have one, and pings every node with the key. A key held only in
+  [Manual setup, step 4](#4-give-a-client-its-key)) and writes `~/.config/pvebreakglass/client` if you don't have
+  one, both before `install` runs anywhere, and at the end pings every node with the key. A key held only in
   `ssh-agent` (a password manager's, say) works too: with no private key file beside the `.pub`, the client config
   names the `.pub`, and ssh picks the key from the agent.
   - `--as alice` names the person in the logs, the announcements and the certificate (default `client`).
@@ -334,7 +334,8 @@ If the key has a passphrase, load it into `ssh-agent` first: `bg.sh` runs ssh in
 
 ### 5. Set up the client
 
-`setup.sh`: its step 5 writes this file only if you don't have one yet, then runs the `ping` below on every node.
+`setup.sh`: its step 2 writes this file only if you don't have one yet, and its step 5 runs the `ping` below on
+every node.
 
 Put [`client/bg.sh`](client/bg.sh) somewhere on your `PATH` and write `~/.config/pvebreakglass/client`:
 
