@@ -351,7 +351,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.1.1
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.2.0
 ```
 
 ## Using the client
@@ -717,6 +717,9 @@ again. Either way `install` rewrites what it manages and restarts the login watc
 old code until the node reboots. `pvebreakglass status` shows the new version. Keep the nodes on the same release.
 Anything else a release needs is in its entry here, newest first.
 
+- **0.2.0:** adds `setup.sh`, which sets up every node and a client key from one machine ([Quick start](#quick-start);
+  the steps by hand are now [Manual setup](#manual-setup)). `bin/pvebreakglass` and `client/bg.sh` are unchanged
+  apart from the version, so the nodes need nothing: upgrading them is optional.
 - **0.1.1:** documentation only (README, CONTRIBUTING); the script is unchanged, so upgrading is optional.
 - **0.1.0:** the first release.
 
