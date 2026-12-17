@@ -177,7 +177,8 @@ which can't prompt.
 ```
 
 - It logs in to each node as root once (it may ask for root's password) and keeps that connection open to the end, so it
-  finishes even after `install` has turned SSH passwords off. If ssh asks you to accept a node's host key, compare it
+  finishes even after `install` has turned SSH passwords off. Answer its prompt within 5 minutes: an idle connection
+  closes then, and the run stops with nothing changed. If ssh asks you to accept a node's host key, compare it
   first with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in that node's Shell in the web UI.
 - It checks every node (Proxmox VE, Python, `/etc/pve` mounted, all in the same cluster, and with `--key` no other line
   for that key in `authorized_keys`) and that this release's `pvebreakglass` accepts your config, shows its plan and
@@ -188,9 +189,10 @@ which can't prompt.
 - It installs the script, the config and the webhook file on every node, runs `pvebreakglass install` on every node,
   and checks they all have the same CA and config, sshd trusting it and the login watcher running.
 - With `--key`: it adds the key's forced-command line to root's `authorized_keys` (what it says is in
-  [Manual setup, step 4](#4-give-a-client-its-key)), writes `~/.config/pvebreakglass/client` if you don't have one,
-  and pings every node with the key. A key held only in `ssh-agent` (a password manager's, say) works too: with no
-  private key file beside the `.pub`, the client config names the `.pub`, and ssh picks the key from the agent.
+  [Manual setup, step 4](#4-give-a-client-its-key)) and writes `~/.config/pvebreakglass/client` if you don't have
+  one, both before `install` runs anywhere, and at the end pings every node with the key. A key held only in
+  `ssh-agent` (a password manager's, say) works too: with no private key file beside the `.pub`, the client config
+  names the `.pub`, and ssh picks the key from the agent.
   - `--as alice` names the person in the logs, the announcements and the certificate (default `client`).
   - `--from` is the address (or addresses, comma separated; CIDR and wildcards work) the key may be used from. Keep
     it as tight as `CLIENT_NETS` or tighter: it's what stops a stolen client key working from elsewhere.
@@ -199,6 +201,10 @@ Running it again is safe: it installs the same files and runs `install` again, w
 changed and restarts the login watcher, and a key line already there is left alone. If you gave root a key of your own
 just for this, remove it from root's `authorized_keys` once it's done: from then on, root is reached by break-glass.
 Once it's done, root has no password, so a later run logs in with break-glass ([Upgrading](#upgrading) shows how).
+If a run stops once `install` has begun, the nodes that ran it may already refuse SSH passwords (unless
+`ROOT_KEY_ONLY=0`, or `install` refused before changing sshd), and it says how to finish: enrol in a node's Shell in
+the web UI, then `bg.sh sign` and run it again with `--identity`. Without `--key`, there's no client key yet, so give
+one in that Shell first, or finish by hand there.
 
 ### 4. Enrol your authenticator
 
@@ -299,8 +305,9 @@ pvebreakglass install
 
 ### 4. Give a client its key
 
-`setup.sh`: its step 5, with `--key`, `--as` and `--from`. It writes the line below, checks whether the file is
-shared, and leaves a line already there alone (a different line for the same key is refused, never replaced).
+`setup.sh`: its step 2, with `--key`, `--as` and `--from`, before `install`. It writes the line below, checks whether
+the file is shared, and leaves a line already there alone (a different line for the same key is refused, never
+replaced).
 
 On the client, make a key used **only** for asking for certificates, never the one you log in with:
 
@@ -328,7 +335,8 @@ If the key has a passphrase, load it into `ssh-agent` first: `bg.sh` runs ssh in
 
 ### 5. Set up the client
 
-`setup.sh`: its step 5 writes this file only if you don't have one yet, then runs the `ping` below on every node.
+`setup.sh`: its step 2 writes this file only if you don't have one yet, and its step 5 runs the `ping` below on
+every node.
 
 Put [`client/bg.sh`](client/bg.sh) somewhere on your `PATH` and write `~/.config/pvebreakglass/client`:
 
