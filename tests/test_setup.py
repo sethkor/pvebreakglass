@@ -1,0 +1,272 @@
+"""setup.sh, run against a fake ssh on PATH that answers as a cluster's nodes would. The fake logs every call; the
+authorized_keys script setup.sh sends is run for real, against a file under the test's directory."""
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+KEY = "ssh-ed25519 " + "A" * 68
+PBG = "/usr/local/sbin/pvebreakglass"
+
+FAKE_SSH = textwrap.dedent(r'''
+    #!/usr/bin/env python3
+    import json, os, pathlib, re, subprocess, sys
+    state = pathlib.Path(os.environ["FAKE_STATE"])
+    env = lambda k, d="": os.environ.get(k, d)
+    args, i, opts, flags = sys.argv[1:], 0, {}, set()
+    while args[i].startswith("-"):
+        if args[i] in ("-S", "-o", "-i", "-O"):
+            opts.setdefault(args[i], []).append(args[i + 1]); i += 2
+        else:
+            flags.update(args[i][1:]); i += 1
+    host, cmd = args[i].split("@", 1)[1].split(".")[0], " ".join(args[i + 1:])
+    stdin = "" if "N" in flags or "-O" in opts else sys.stdin.read()
+    with open(state / "log", "a") as f:
+        f.write(json.dumps({"host": host, "cmd": cmd, "stdin": stdin, "master": "M" in flags, "opts": opts}) + "\n")
+    if "M" in flags:
+        sys.exit(255 if host in env("FAKE_DOWN").split(",") else 0)
+    if "-O" in opts:
+        sys.exit(0)
+    installed, ca = state / f"{host}.installed", state / "ca"
+    if cmd == "ping":
+        if host in env("FAKE_PING_FAIL").split(","):
+            print("Permission denied (publickey)."); sys.exit(255)
+        print(f"{host} ok, pvebreakglass 0.1.1")
+    elif "command -v pveversion" in cmd:
+        if host in env("FAKE_NOT_PVE").split(","):
+            print("not a Proxmox VE node (no pveversion)"); sys.exit(1)
+        print("cluster=" + env("FAKE_CLUSTER_" + host, "lab"))
+        print("has-config" if host in env("FAKE_HAS_CONFIG").split(",") else "no-config")
+    elif m := re.search(r'install -m (\d+) "\$t" (\S+);', cmd):
+        (state / (host + m[2].replace("/", "_"))).write_text(m[1] + "\n" + stdin)
+    elif "pvebreakglass status" in cmd:
+        print("CA: " + (env("FAKE_CA_" + host) or ca.read_text() if ca.exists() else "none (install --create-ca)"))
+        print("sshd trust: " + ("this CA" if installed.exists() else "not installed (run install)"))
+        print("watcher: " + ("active" if installed.exists() else "inactive"))
+        if ";" in cmd:
+            print("config: " + env("FAKE_CFG_" + host, "0123456789abcdef"))
+    elif "pvebreakglass install" in cmd:
+        if host in env("FAKE_INSTALL_FAIL").split(","):
+            print("install: sshd -t failed"); sys.exit(1)
+        if "--create-ca" in cmd:
+            ca.write_text("SHA256:fp1")
+        elif not ca.exists():
+            print("no CA"); sys.exit(1)
+        installed.touch()
+    elif cmd.startswith("readlink"):
+        print("/etc/pve/priv/authorized_keys" if env("FAKE_SHARED") else "/root/.ssh/authorized_keys")
+    elif cmd.startswith("bash -c "):
+        ak = state / f"{host}.ssh"
+        ak.mkdir(exist_ok=True)
+        sys.exit(subprocess.run(["bash", "-c", cmd.replace("/root/.ssh", str(ak))]).returncode)
+''').lstrip()
+
+
+class Setup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "state").mkdir()
+        ssh = self.tmp / "bin" / "ssh"
+        ssh.write_text(FAKE_SSH)
+        ssh.chmod(0o755)
+        self.config = self.tmp / "config"
+        self.config.write_text("CLIENT_NETS=192.0.2.0/24\nNOTIFY_WEBHOOK_FILE=/etc/pvebreakglass/webhook\n")
+        (self.tmp / ".ssh").mkdir()
+        self.key = self.tmp / ".ssh" / "pvebreakglass.pub"
+        self.key.write_text(KEY + " alice-break-glass\n")
+        (self.tmp / ".ssh" / "pvebreakglass").write_text("private\n")
+
+    def run_setup(self, *args, yes=True, **fake):
+        env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+        env.update(PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", HOME=str(self.tmp),
+                   FAKE_STATE=str(self.tmp / "state"), **fake)
+        argv = [str(ROOT / "setup.sh"), *(["--yes"] if yes else []), *args]
+        return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+
+    def log(self):
+        f = self.tmp / "state" / "log"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def cmds(self, host=None):
+        return [c["cmd"] for c in self.log() if not c["master"] and (host is None or c["host"] == host)]
+
+    def changes(self):
+        def is_change(c):
+            adds_key = c.startswith("bash -c") and "check=1" not in c
+            return "install -m" in c or c.startswith(PBG + " install") or adds_key
+        return [c for c in self.cmds() if is_change(c)]
+
+    def installed(self, host, path):
+        return (self.tmp / "state" / (host + path.replace("/", "_"))).read_text()
+
+    def test_new_cluster(self):
+        r = self.run_setup("--config", str(self.config), "n1", "n2", "n3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(PBG + " install --create-ca", self.cmds("n1"))
+        for n in ("n2", "n3"):
+            self.assertIn(PBG + " install", self.cmds(n))
+            self.assertNotIn(PBG + " install --create-ca", self.cmds(n))
+        for n in ("n1", "n2", "n3"):
+            self.assertEqual(self.installed(n, "/usr/local/sbin/pvebreakglass"),
+                             "755\n" + (ROOT / "bin" / "pvebreakglass").read_text())
+            self.assertEqual(self.installed(n, "/etc/pvebreakglass/config"), "644\n" + self.config.read_text())
+        self.assertIn("pvebreakglass enrol", r.stdout)
+        self.assertFalse([c for c in self.cmds() if c.startswith("bash -c")])
+        # every call after the login goes through that node's master, never a login of its own: after install has
+        # turned SSH passwords off, a password login would fail
+        for c in self.log():
+            if not c["master"] and "-O" not in c["opts"]:
+                self.assertIn("-S", c["opts"], c)
+                self.assertIn("BatchMode=yes", c["opts"]["-o"], c)
+
+    def test_existing_ca_is_kept(self):
+        (self.tmp / "state" / "ca").write_text("SHA256:old")
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse([c for c in self.cmds() if "--create-ca" in c])
+        self.assertFalse([c for c in self.cmds() if "/etc/pvebreakglass/config" in c and "install -m" in c])
+
+    def test_webhook_is_root_only(self):
+        hook = self.tmp / "webhook"
+        hook.write_text("https://chat.example.org/hooks/x\n")
+        r = self.run_setup("--config", str(self.config), "--webhook", str(hook), "n1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.installed("n1", "/etc/pvebreakglass/webhook"), "600\n" + hook.read_text())
+
+    def test_a_failing_node_changes_nothing(self):
+        for fake in ({"FAKE_NOT_PVE": "n2"}, {"FAKE_DOWN": "n3"}):
+            with self.subTest(fake=fake):
+                (self.tmp / "state" / "log").unlink(missing_ok=True)
+                r = self.run_setup("--config", str(self.config), "n1", "n2", "n3", **fake)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(self.changes(), [])
+
+    def test_a_node_without_config_needs_config(self):
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("n2: no /etc/pvebreakglass/config yet", r.stdout)
+        self.assertEqual(self.changes(), [])
+
+    def test_asks_first(self):
+        r = self.run_setup("--config", str(self.config), "n1", yes=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not a terminal", r.stderr)
+        self.assertEqual(self.changes(), [])
+
+    def test_mismatch_is_reported(self):
+        for fake, says in (({"FAKE_CA_n2": "SHA256:other"}, "n2: a different CA"),
+                           ({"FAKE_CFG_n3": "fedcba9876543210"}, "n3: a different config")):
+            with self.subTest(fake=fake):
+                r = self.run_setup("--config", str(self.config), "n1", "n2", "n3", **fake)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(says, r.stdout)
+
+    def key_args(self):
+        return ("--config", str(self.config), "--key", str(self.key), "--as", "alice", "--from", "192.0.2.10")
+
+    def test_key_on_a_shared_authorized_keys(self):
+        r = self.run_setup(*self.key_args(), "--domain", "example.org", "n1", "n2", FAKE_SHARED="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        want = ('restrict,from="192.0.2.10",command="/usr/local/sbin/pvebreakglass sign --as alice" '
+                f"{KEY} alice-break-glass\n")
+        self.assertEqual((self.tmp / "state" / "n1.ssh" / "authorized_keys").read_text(), want)
+        self.assertFalse((self.tmp / "state" / "n2.ssh").exists())
+        client = (self.tmp / ".config" / "pvebreakglass" / "client").read_text()
+        self.assertEqual(client, f'BG_NODES="n1 n2"\nBG_DOMAIN=example.org\n'
+                                 f"BG_SIGN_IDENTITY={self.tmp / '.ssh' / 'pvebreakglass'}\n")
+        pings = [c for c in self.log() if c["cmd"] == "ping"]
+        self.assertEqual(len(pings), 2)
+        for c in pings:
+            self.assertEqual(c["opts"]["-i"], [str(self.tmp / ".ssh" / "pvebreakglass")])
+            self.assertIn("ControlPath=none", c["opts"]["-o"])
+        self.assertIn("ping n2: n2 ok, pvebreakglass", r.stdout)
+
+        # again: the line is already there, the client config is kept
+        r = self.run_setup(*self.key_args(), "--domain", "example.org", "n1", "n2", FAKE_SHARED="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("already there", r.stdout)
+        self.assertIn("kept", r.stdout)
+        self.assertEqual((self.tmp / "state" / "n1.ssh" / "authorized_keys").read_text(), want)
+
+    def test_key_on_each_node_and_a_different_line_refused(self):
+        r = self.run_setup(*self.key_args(), "n1", "n2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for n in ("n1", "n2"):
+            self.assertIn("--as alice", (self.tmp / "state" / f"{n}.ssh" / "authorized_keys").read_text())
+        r = self.run_setup(*self.key_args(), "n1", "n2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("already there"), 2)
+        for n in ("n1", "n2"):
+            self.assertEqual((self.tmp / "state" / f"{n}.ssh" / "authorized_keys").read_text().count(KEY), 1)
+
+        # the same key with another line, no newline at the end: refused in the check, before anything changes
+        ak = self.tmp / "state" / "n2.ssh" / "authorized_keys"
+        ak.write_text(f'from="198.51.100.1" {KEY} old')
+        (self.tmp / "state" / "log").unlink()
+        r = self.run_setup(*self.key_args(), "n1", "n2")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("n2: a different line for this key", r.stdout)
+        self.assertEqual(ak.read_text(), f'from="198.51.100.1" {KEY} old')
+        self.assertEqual(self.changes(), [])
+
+    def test_an_agent_only_key_and_a_failed_ping(self):
+        (self.tmp / ".ssh" / "pvebreakglass").unlink()
+        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_PING_FAIL="n2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        client = (self.tmp / ".config" / "pvebreakglass" / "client").read_text()
+        self.assertIn(f"BG_SIGN_IDENTITY={self.key}\n", client)
+        self.assertIn("ping n1: n1 ok", r.stdout)
+        self.assertIn("ping n2 failed: Permission denied", r.stdout)
+
+    def test_bg_config_is_honoured(self):
+        mine = self.tmp / "mine"
+        mine.write_text("BG_NODES=n1\n")
+        r = self.run_setup(*self.key_args(), "n1", BG_CONFIG=str(mine))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"kept {mine}", r.stdout)
+        self.assertFalse((self.tmp / ".config" / "pvebreakglass" / "client").exists())
+
+    def test_install_failing_stops_at_that_node(self):
+        r = self.run_setup("--config", str(self.config), "n1", "n2", "n3", FAKE_INSTALL_FAIL="n2")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("n2: install failed", r.stderr)
+        self.assertNotIn(PBG + " install", self.cmds("n3"))
+
+    def test_one_cluster_per_run(self):
+        for fake, says in (({"FAKE_CLUSTER_n2": "other"}, "n2: in cluster 'other', n1 in 'lab'"),
+                           ({"FAKE_CLUSTER_n1": "", "FAKE_CLUSTER_n2": ""}, "not in a cluster")):
+            with self.subTest(fake=fake):
+                (self.tmp / "state" / "log").unlink(missing_ok=True)
+                r = self.run_setup("--config", str(self.config), "n1", "n2", **fake)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(says, r.stdout)
+                self.assertEqual(self.changes(), [])
+        r = self.run_setup("--config", str(self.config), "n1", FAKE_CLUSTER_n1="")   # a standalone node
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_bad_arguments_never_reach_a_node(self):
+        noweb = self.tmp / "noweb"
+        noweb.write_text("CLIENT_NETS=192.0.2.0/24\n")
+        (self.tmp / "empty").write_text("")
+        for args in ((), ("n1;x",), ("--domain", "a b", "n1"), ("--config", str(noweb), "--webhook", str(noweb), "n1"),
+                     ("--key", str(self.key), "n1"), ("--key", str(self.key), "--from", "192.0.2.10 x", "n1"),
+                     ("--key", str(self.key), "--from", "192.0.2.10", "--as", "Alice", "n1"),
+                     ("--config", str(self.config), "--webhook", str(self.tmp / "empty"), "n1"),
+                     ("--as", "alice", "n1"), ("--key", str(self.config), "--from", "192.0.2.10", "n1"),
+                     ("--frob", "n1")):
+            with self.subTest(args=args):
+                r = self.run_setup(*args)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(self.log(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
