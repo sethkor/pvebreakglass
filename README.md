@@ -177,9 +177,10 @@ which can't prompt.
 ```
 
 - It logs in to each node as root once (it may ask for root's password) and keeps that connection open to the end, so it
-  finishes even after `install` has turned SSH passwords off. Answer its prompt within 5 minutes: an idle connection
-  closes then, and the run stops with nothing changed. If ssh asks you to accept a node's host key, compare it
-  first with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in that node's Shell in the web UI.
+  finishes even after `install` has turned SSH passwords off. Answer its prompt within a few minutes: each connection
+  closes after 5 idle minutes, counted from its last check, and the run then stops with nothing changed. If ssh asks
+  you to accept a node's host key, compare it first with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in that
+  node's Shell in the web UI.
 - It checks every node (Proxmox VE, Python, `/etc/pve` mounted, all in the same cluster, and with `--key` no other line
   for that key in `authorized_keys`) and that this release's `pvebreakglass` accepts your config, shows its plan and
   asks before changing anything (`--yes` doesn't ask). One cluster per run; a standalone node gets a run of its own.
