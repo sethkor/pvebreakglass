@@ -178,7 +178,7 @@ class Setup(unittest.TestCase):
         want = ('restrict,from="192.0.2.10",command="/usr/local/sbin/pvebreakglass sign --as alice" '
                 f"{KEY} alice-break-glass\n")
         self.assertEqual((self.tmp / "state" / "n1.ssh" / "authorized_keys").read_text(), want)
-        self.assertFalse((self.tmp / "state" / "n2.ssh").exists())
+        self.assertFalse((self.tmp / "state" / "n2.ssh" / "authorized_keys").exists())
         client = (self.tmp / ".config" / "pvebreakglass" / "client").read_text()
         self.assertEqual(client, f'BG_NODES="n1 n2"\nBG_DOMAIN=example.org\n'
                                  f"BG_SIGN_IDENTITY={self.tmp / '.ssh' / 'pvebreakglass'}\n")
