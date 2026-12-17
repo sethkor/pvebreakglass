@@ -201,9 +201,10 @@ Running it again is safe: it installs the same files and runs `install` again, w
 changed and restarts the login watcher, and a key line already there is left alone. If you gave root a key of your own
 just for this, remove it from root's `authorized_keys` once it's done: from then on, root is reached by break-glass.
 Once it's done, root has no password, so a later run logs in with break-glass ([Upgrading](#upgrading) shows how).
-If a run stops once `install` has begun, the nodes that ran it already refuse SSH passwords, and it says how to finish:
-enrol in a node's Shell in the web UI, then `bg.sh sign` and run it again with `--identity`. Without `--key`, there's
-no client key yet, so give one in that Shell first, or finish by hand there.
+If a run stops once `install` has begun, the nodes that ran it may already refuse SSH passwords (unless
+`ROOT_KEY_ONLY=0`, or `install` refused before changing sshd), and it says how to finish: enrol in a node's Shell in
+the web UI, then `bg.sh sign` and run it again with `--identity`. Without `--key`, there's no client key yet, so give
+one in that Shell first, or finish by hand there.
 
 ### 4. Enrol your authenticator
 

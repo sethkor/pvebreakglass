@@ -36,8 +36,9 @@
 #
 # Running it again is safe: it installs the same files again and runs install again, which leaves sshd alone when
 # nothing changed and restarts the login watcher; a key already in authorized_keys is left alone. It also upgrades:
-# run it from the new release without --config. A run that stops after step 3 has begun leaves nodes without SSH
-# passwords: it then says how to reach them (the web UI's Shell, or enrol and log in again with --identity).
+# run it from the new release without --config. A run that stops after step 3 has begun can leave nodes without SSH
+# passwords (unless ROOT_KEY_ONLY=0): it then says how to reach them (the web UI's Shell, or enrol and log in again
+# with --identity).
 # `install` turns SSH passwords off; the connections opened in step 1 stay open through that, so a password login
 # is enough to set up. Works on macOS bash 3.2 and Linux.
 set -uo pipefail
