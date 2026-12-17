@@ -18,7 +18,7 @@ Tested on Proxmox VE 9 ([Tested with](#tested-with)). Releases are signed and at
 to check one.
 
 **Contents:** [Terms](#terms-used-here) · [How it works](#how-it-works) · [Install](#install) ·
-[Quick start](#quick-start) ·
+[Quick start](#quick-start) · [Manual setup](#manual-setup) ·
 [Using the client](#using-the-client) · [Configuration](#configuration) ·
 [What install changes](#what-install-changes-on-a-node) · [Removing it](#removing-it) ·
 [Notifications and audit](#notifications-and-audit) · [Operations](#operations) · [Security model](#security-model) ·
@@ -90,7 +90,8 @@ echo "$sha  pvebreakglass-v$v.tar.gz" | sha256sum -c   # macOS: shasum -a 256 -c
 tar -xzf pvebreakglass-v$v.tar.gz && cd pvebreakglass-v$v
 ```
 
-It holds `bin/pvebreakglass`, `client/bg.sh` and `examples/config`; [Quick start](#quick-start) takes it from there.
+It holds `setup.sh`, `bin/pvebreakglass`, `client/bg.sh` and `examples/config`; [Quick start](#quick-start) takes it
+from there.
 
 **Checking a release's provenance** (optional, anywhere with the [GitHub CLI](https://cli.github.com/)): each release
 has a build provenance attestation of its tarball, attached as `pvebreakglass-vX.Y.Z.tar.gz.sigstore.json`. Check it
@@ -124,11 +125,120 @@ You need:
   re-enrol).
 - **No one logs in to the nodes with an SSH password.** By default `install` turns SSH password logins off for every
   account on the node, not only root ([why, and how to opt out](#what-install-changes-on-a-node)).
+- **For `setup.sh`:** a machine that reaches every node as root over SSH, with a key or root's password, one last
+  time. The client you'll use is the obvious choice.
 
 Node names below are `node1`, `node2` and `node3` in `example.org`. An IPv4 address works instead of a name if you
-leave out the domain (and `BG_DOMAIN`).
+leave out the domain (and `--domain`, `BG_DOMAIN`).
+
+There are two ways to set the nodes up, and they end in the same place. **`setup.sh`** (below) does it from one
+machine, checks every node and changes nothing until every node passes. **[Manual setup](#manual-setup)** is the
+same steps by hand, one command at a time, for when you'd rather run each one yourself or can't reach every node
+from one machine. It also shows exactly what the script does.
+
+### 1. Write the config
+
+From the unpacked release ([Install](#install)), or a clone of this repo, copy `examples/config` and set
+`CLIENT_NETS` to the networks your clients connect from, and choose how to be notified (see
+[Configuration](#configuration)). For example:
+
+```sh
+cp examples/config my-config
+```
+
+```sh
+CLIENT_NETS=192.0.2.0/24, 2001:db8::/48
+NOTIFY_WEBHOOK_FILE=/etc/pvebreakglass/webhook
+```
+
+For a webhook, put its URL in a file of its own, readable by you only (`setup.sh` installs it on the nodes readable
+by root only):
+
+```sh
+(umask 077; echo 'https://chat.example.org/hooks/...' > my-webhook)
+```
+
+### 2. Make a client key
+
+On the client, make a key used **only** for asking for certificates, never the one you log in with:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/pvebreakglass -C alice-break-glass
+```
+
+If it has a passphrase, load it into `ssh-agent` (`ssh-add ~/.ssh/pvebreakglass`): `bg.sh` runs ssh in batch mode,
+which can't prompt.
+
+### 3. Run setup.sh
+
+```sh
+./setup.sh --domain example.org --config my-config --webhook my-webhook --create-ca \
+  --key ~/.ssh/pvebreakglass.pub --as alice --from 192.0.2.10 node1 node2 node3
+```
+
+- It logs in to each node as root once (it may ask for root's password) and keeps that connection open to the end, so it
+  finishes even after `install` has turned SSH passwords off. If ssh asks you to accept a node's host key, compare it
+  first with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in that node's Shell in the web UI.
+- It checks every node (Proxmox VE, Python, `/etc/pve` mounted, all in the same cluster, and with `--key` no other line
+  for that key in `authorized_keys`) and that this release's `pvebreakglass` accepts your config, shows its plan and
+  asks before changing anything (`--yes` doesn't ask). One cluster per run; a standalone node gets a run of its own.
+- `--create-ca` creates the cluster's CA on the first node, as in [Manual setup, step 3](#3-set-up-the-nodes). It's
+  refused if the cluster has a CA already, and a cluster without one is refused unless you give it, so a second CA
+  can't appear by accident.
+- It installs the script, the config and the webhook file on every node, runs `pvebreakglass install` on every node,
+  and checks they all have the same CA and config, sshd trusting it and the login watcher running.
+- With `--key`: it adds the key's forced-command line to root's `authorized_keys` (what it says is in
+  [Manual setup, step 4](#4-give-a-client-its-key)), writes `~/.config/pvebreakglass/client` if you don't have one,
+  and pings every node with the key. A key held only in `ssh-agent` (a password manager's, say) works too: with no
+  private key file beside the `.pub`, the client config names the `.pub`, and ssh picks the key from the agent.
+  - `--as alice` names the person in the logs, the announcements and the certificate (default `client`).
+  - `--from` is the address (or addresses, comma separated; CIDR and wildcards work) the key may be used from. Keep
+    it as tight as `CLIENT_NETS` or tighter: it's what stops a stolen client key working from elsewhere.
+
+Running it again is safe: it installs the same files and runs `install` again, which leaves sshd alone when nothing
+changed and restarts the login watcher, and a key line already there is left alone. If you gave root a key of your own
+just for this, remove it from root's `authorized_keys` once it's done: from then on, root is reached by break-glass.
+Once it's done, root has no password, so a later run logs in with break-glass ([Upgrading](#upgrading) shows how).
+
+### 4. Enrol your authenticator
+
+In the Proxmox VE web UI, select a node and open **Shell** (you're already logged in to Proxmox VE, no code needed),
+then run:
+
+```sh
+pvebreakglass enrol
+```
+
+Scan the QR code (or type the key shown) into your authenticator, then type the code it shows. The secret is saved
+only once a code matches (3 tries). Enrolment needs a quorate cluster, since it writes to `/etc/pve/priv`.
+
+### 5. First sign-in
+
+Put [`client/bg.sh`](client/bg.sh) somewhere on your `PATH`, then:
+
+```sh
+bg.sh sign 123456              # the code from your authenticator
+bg.sh run node1 pveversion
+bg.sh status
+bg.sh stop
+```
+
+Expect two announcements: "root certificate issued" and "login as root ... with break-glass certificate". The
+node's sshd journal has the login with the certificate's key ID:
+
+```sh
+journalctl _UID=0 _COMM=sshd-session _COMM=sshd -o cat | grep '^Accepted publickey for root from .* ID pvebreakglass:'
+```
+
+## Manual setup
+
+The same setup as `setup.sh`, by hand. Each step says which part of `setup.sh` does it. Then enrol and sign in as in
+Quick start, [step 4](#4-enrol-your-authenticator) and [step 5](#5-first-sign-in).
 
 ### 1. Copy the script and config to every node
+
+`setup.sh`: its step 2, through the one root connection to each node it opened in its step 1 (which also
+checks each node first).
 
 From the unpacked release ([Install](#install)), or a clone of this repo:
 
@@ -145,6 +255,9 @@ install -m 644 /root/config /etc/pvebreakglass/config
 ```
 
 ### 2. Edit the config
+
+`setup.sh`: you edit one copy before you run it (`--config`, `--webhook`), and it installs that copy on every node,
+so they can't differ.
 
 In `/etc/pvebreakglass/config`, set `CLIENT_NETS` to the networks your clients connect from, and choose how to be
 notified (see [Configuration](#configuration)). For example:
@@ -165,6 +278,9 @@ Every node reads its own copy: keep them the same.
 
 ### 3. Set up the nodes
 
+`setup.sh`: its steps 3 and 4, with `--create-ca` given to it (refused if the cluster has a CA already, and needed
+if it has none), and it compares every node's `status` and config for you.
+
 On **one** node, once per cluster:
 
 ```sh
@@ -181,19 +297,10 @@ pvebreakglass install
 `pvebreakglass status` on each node should show the same CA fingerprint, `sshd trust: this CA` and
 `watcher: active`.
 
-### 4. Enrol your authenticator
+### 4. Give a client its key
 
-In the Proxmox VE web UI, select a node and open **Shell** (you're already logged in to Proxmox VE, no code needed),
-then run:
-
-```sh
-pvebreakglass enrol
-```
-
-Scan the QR code (or type the key shown) into your authenticator, then type the code it shows. The secret is saved
-only once a code matches (3 tries). Enrolment needs a quorate cluster, since it writes to `/etc/pve/priv`.
-
-### 5. Give a client its key
+`setup.sh`: its step 5, with `--key`, `--as` and `--from`. It writes the line below, checks whether the file is
+shared, and leaves a line already there alone (a different line for the same key is refused, never replaced).
 
 On the client, make a key used **only** for asking for certificates, never the one you log in with:
 
@@ -219,7 +326,9 @@ yours isn't a link, add the line on every node.
 
 If the key has a passphrase, load it into `ssh-agent` first: `bg.sh` runs ssh in batch mode, which can't prompt.
 
-### 6. Set up the client
+### 5. Set up the client
+
+`setup.sh`: its step 5 writes this file only if you don't have one yet, then runs the `ping` below on every node.
 
 Put [`client/bg.sh`](client/bg.sh) somewhere on your `PATH` and write `~/.config/pvebreakglass/client`:
 
@@ -234,22 +343,6 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 
 ```sh
 ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.1.1
-```
-
-### 7. First sign-in
-
-```sh
-bg.sh sign 123456              # the code from your authenticator
-bg.sh run node1 pveversion
-bg.sh status
-bg.sh stop
-```
-
-Expect two announcements: "root certificate issued" and "login as root ... with break-glass certificate". The
-node's sshd journal has the login with the certificate's key ID:
-
-```sh
-journalctl _UID=0 _COMM=sshd-session _COMM=sshd -o cat | grep '^Accepted publickey for root from .* ID pvebreakglass:'
 ```
 
 ## Using the client
@@ -474,15 +567,18 @@ someone who could generate codes shouldn't any more, or a node that held `/etc/p
 
 ### Add or remove a node
 
-- **Add:** once it has joined the cluster it already sees the CA, the secret and the shared `authorized_keys`. Copy
-  the script and config to it and run `pvebreakglass install`, then add it to `BG_NODES` on the clients.
-- **Remove:** take it out of `BG_NODES`. Its disks hold a copy of `/etc/pve/priv`, so rotate the CA, re-enrol, and
-  wipe them.
+- **Add:** once it has joined the cluster it already sees the CA, the secret and the shared `authorized_keys`. Run
+  `./setup.sh --config my-config node4` with only the new node, which still takes root's password: it uses the
+  cluster's CA (and refuses if the node hasn't joined yet, since it would find none). Or by hand: copy the script and
+  config to it and run `pvebreakglass install`. Then add it to `BG_NODES` on the clients.
+- **Remove:** take it out of `BG_NODES`. Its disks hold a copy of `/etc/pve/priv`, so rotate the CA, re-enrol, and wipe
+  them.
 
 ### Add or remove a client
 
-- **Add:** a new key and its `authorized_keys` line (Quick start, [step 5](#quick-start)); widen
-  `CLIENT_NETS` on every node if it connects from a new network.
+- **Add:** a new key and its `authorized_keys` line (`setup.sh --key`, or by hand as in
+  [Manual setup, step 4](#4-give-a-client-its-key)); widen `CLIENT_NETS` on every node if it connects from a new
+  network.
 - **Remove:** delete its line from root's `authorized_keys`. A certificate it already holds keeps working until it
   expires (at most `CERT_MINUTES`); rotate the CA to cut that short.
 
@@ -577,7 +673,7 @@ key, a `from=` that doesn't match your address, or a node that's down all show u
 
 **"couldn't log in to node1 as root" with a host-key error.** The root connections don't use your ssh config, so
 the host key must be in `~/.ssh/known_hosts` under the name `bg.sh` uses (`node1.example.org`). Connect once with
-the signing key (Quick start, [step 6](#quick-start)).
+the signing key ([Manual setup, step 5](#5-set-up-the-client)).
 
 **"3 root logins to node1 already this certificate".** Its master connection keeps dying. Find out why before
 `BG_FORCE=1`: each new login is announced.
@@ -596,12 +692,21 @@ usable URL) or `notify command failed`, and that the watcher is active (`pvebrea
 
 ## Upgrading
 
-Copy the new release's `bin/pvebreakglass` to every node and install it as in
-[Quick start, step 1](#1-copy-the-script-and-config-to-every-node); leave each node's `/etc/pvebreakglass/config` as
-it is. Then run `pvebreakglass install` (without `--create-ca`) on each node again: it rewrites what it manages and
-restarts the login watcher, which otherwise keeps running the old code until the node reboots. `pvebreakglass status`
-shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
-first.
+From the new release, sign in with break-glass first, since root has no password or standing key left, then run
+`setup.sh` with every node, bg.sh's key and no `--config`, which leaves each node's config as it is:
+
+```sh
+bg.sh sign 123456
+./setup.sh --identity "${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k" --domain example.org node1 node2 node3
+```
+
+If `BG_DIR` is set in your client config rather than the environment, use that directory. Each of its logins is a
+root login with the certificate, announced like any other. By hand: copy the new release's `bin/pvebreakglass` to
+every node and install it as in [Manual setup, step 1](#1-copy-the-script-and-config-to-every-node), leaving each
+node's `/etc/pvebreakglass/config` as it is, then run `pvebreakglass install` (without `--create-ca`) on each node
+again. Either way `install` rewrites what it manages and restarts the login watcher, which otherwise keeps running the
+old code until the node reboots. `pvebreakglass status` shows the new version. Keep the nodes on the same release.
+Anything else a release needs is in its entry here, newest first.
 
 - **0.1.1:** documentation only (README, CONTRIBUTING); the script is unchanged, so upgrading is optional.
 - **0.1.0:** the first release.

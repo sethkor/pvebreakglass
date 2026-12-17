@@ -17,7 +17,7 @@ When they do open:
 
 - **One change per pull request**, with tests and docs in the same PR.
 - **Standard library only.** `bin/pvebreakglass` is one file for the node's own `python3` (3.11 or later), nothing
-  from pip, so it installs by copying and is easy to audit. The client is bash 3.2 compatible.
+  from pip, so it installs by copying and is easy to audit. The client and `setup.sh` are bash 3.2 compatible.
 - **Security semantics are deliberate.** The code check, the lockout, the replay rule and the certificate options
   are described in the README; a change to any of them says why, in the PR and in the README.
 - **No site data:** run `tools/scan-site-data.sh --history .` (and with `--denylist` your own site's patterns, kept
