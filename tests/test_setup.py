@@ -32,7 +32,8 @@ FAKE_SSH = textwrap.dedent(r'''
     if "M" in flags:
         sys.exit(255 if host in env("FAKE_DOWN").split(",") else 0)
     if "-O" in opts:
-        sys.exit(0)
+        gone = host in env("FAKE_MASTER_GONE").split(",") or (state / f"{host}.gone").exists()
+        sys.exit(1 if opts["-O"] == ["check"] and gone else 0)
     installed, ca = state / f"{host}.installed", state / "ca"
     if cmd == "ping":
         if host in env("FAKE_PING_FAIL").split(","):
@@ -46,7 +47,8 @@ FAKE_SSH = textwrap.dedent(r'''
     elif cmd == "mktemp -d":
         print("/tmp/tmp.fake1")
     elif re.fullmatch(r"(umask 077; )?cat > /tmp/tmp\.fake1/\S+|rm -rf /tmp/tmp\.fake1", cmd):
-        pass
+        if cmd.startswith("rm") and host in env("FAKE_GONE_AFTER_CHECKS").split(","):
+            (state / f"{host}.gone").touch()   # its last call in step 1: the master closes while at the prompt
     elif m := re.search(r'install -m (\d+) "\$t" (\S+);', cmd):
         (state / (host + m[2].replace("/", "_"))).write_text(m[1] + "\n" + stdin)
     elif "pvebreakglass status" in cmd:
@@ -134,6 +136,7 @@ class Setup(unittest.TestCase):
             if not c["master"] and "-O" not in c["opts"]:
                 self.assertIn("-S", c["opts"], c)
                 self.assertIn("BatchMode=yes", c["opts"]["-o"], c)
+                self.assertIn("ProxyCommand=false", c["opts"]["-o"], c)   # a closed master can't become a login
 
     def test_existing_ca_is_kept(self):
         (self.tmp / "state" / "ca").write_text("SHA256:old")
@@ -196,6 +199,10 @@ class Setup(unittest.TestCase):
             self.assertEqual(c["opts"]["-i"], [str(self.tmp / ".ssh" / "pvebreakglass")])
             self.assertIn("ControlPath=none", c["opts"]["-o"])
         self.assertIn("ping n2: n2 ok, pvebreakglass", r.stdout)
+        # the key line goes in before install turns SSH passwords off
+        cmds = self.cmds()
+        add = next(i for i, c in enumerate(cmds) if c.startswith("bash -c") and "check=1" not in c)
+        self.assertLess(add, next(i for i, c in enumerate(cmds) if c.startswith(PBG + " install")))
 
         # again: the line is already there, the client config is kept
         r = self.run_setup(*self.key_args(), "--domain", "example.org", "n1", "n2", FAKE_SHARED="1")
@@ -270,6 +277,7 @@ class Setup(unittest.TestCase):
         r = self.run_setup("--config", str(self.config), "n1")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("no CA in this cluster yet: pass --create-ca", r.stdout)
+        self.assertIn("join it to that cluster first", r.stdout)
         self.assertEqual(self.changes(), [])
 
     def test_identity_for_a_cluster_already_set_up(self):
@@ -295,7 +303,31 @@ class Setup(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("n2: install failed", r.stderr)
         self.assertIn("have the new files (step 2) but haven't run install", r.stderr)
+        self.assertIn("no longer take SSH passwords", r.stderr)
+        self.assertIn("use each node's Shell in the Proxmox VE web UI", r.stderr)   # no --key given
         self.assertNotIn(PBG + " install", self.cmds("n3"))
+
+    def test_a_stopped_run_leaves_the_client_able_to_sign(self):
+        """With --key, the key line and the client config are in place before install, so bg.sh can finish."""
+        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_INSTALL_FAIL="n2")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("then bg.sh sign <code> and run setup.sh again with --identity", r.stderr)
+        self.assertIn("BG_NODES=", (self.tmp / ".config" / "pvebreakglass" / "client").read_text())
+        for n in ("n1", "n2"):
+            self.assertIn("--as alice", (self.tmp / "state" / f"{n}.ssh" / "authorized_keys").read_text())
+
+    def test_a_closed_master_is_never_replaced_by_a_login(self):
+        r = self.run_setup("--config", str(self.config), "n1", "n2", FAKE_MASTER_GONE="n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the connection to n2 has closed", r.stderr)
+        self.assertFalse([c for c in self.log() if c["host"] == "n2" and c["cmd"] and not c["master"]])
+        self.assertEqual(self.changes(), [])
+
+    def test_a_master_that_closes_at_the_prompt_stops_the_run(self):
+        r = self.run_setup("--config", str(self.config), "n1", "n2", FAKE_GONE_AFTER_CHECKS="n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("nothing changed: the connection to n2 closed while waiting", r.stderr)
+        self.assertEqual(self.changes(), [])
 
     def test_one_cluster_per_run(self):
         for fake, says in (({"FAKE_CLUSTER_n2": "other"}, "n2: in cluster 'other', n1 in 'lab'"),
