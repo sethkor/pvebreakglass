@@ -16,7 +16,7 @@
 #   BG_SIGN_VIA       a relay host instead: `ssh <relay> sign <code> ssh-ed25519 <key>` must print the certificate
 #   BG_DIR            where the key, certificate and control sockets live (default $TMPDIR/pvebreakglass-<uid>,
 #                     or $TMPDIR/pbg-<uid>-<first 8 characters of the session> with a session, below): mode 700,
-#                     yours; at most 80 characters, leaving room for <BG_DIR>/<node> and ssh's 17-character
+#                     yours; at most 80 bytes, leaving room for <BG_DIR>/<node> and ssh's 17-character
 #                     suffix in a socket path (103 bytes on macOS, 107 on Linux; `run` checks)
 #   BG_SESSION        environment only: an agent session's ID (default CLAUDE_CODE_SESSION_ID), whose first 8
 #                     characters give the session its own default BG_DIR, so one session's `stop` can't close
@@ -62,7 +62,8 @@ elif [[ -n $session ]]; then
   [[ $session =~ ^[A-Za-z0-9_-]{8} ]] || die "$sname '$session' must start with 8 letters, digits, - or _ (or set BG_DIR)"
   dir=${tmp%/}/pbg-$uid-${session:0:8}   # short: a node's socket path must fit too (node_fits)
 else dir=$base; fi
-(( ${#dir} <= 80 )) || die "BG_DIR '$dir' is too long for a control socket (at most 80 characters)"
+bytes() { local LC_ALL=C; echo "${#1}"; }   # a socket path's limit is in bytes, not characters
+(( $(bytes "$dir") <= 80 )) || die "BG_DIR '$dir' is too long for a control socket (at most 80 bytes)"
 
 # status and stop see only their own dir: name the user's other default dirs under this TMPDIR. One may be a
 # session's left behind, or another session's still running, so it's named, never touched.
@@ -70,7 +71,8 @@ others() {
   local d
   for d in "$base" "${tmp%/}/pbg-$uid"-*; do
     [[ -d $d && ! -L $d && -O $d && $d != "$dir" ]] || continue
-    printf 'bg: another state dir of yours: %s; it may be a session still running: only once that session has ended, BG_DIR=%q bg.sh %s\n' "$d" "$d" "$1" >&2
+    printf 'bg: another state dir of yours: %s; it may be a session still running: %s BG_DIR=%q %q %s\n' \
+      "$d" "only once that session has ended," "$d" "$0" "$1" >&2
   done
   return 0
 }
@@ -89,7 +91,7 @@ node_ok() {
 node_fits() {
   local max=107
   [[ $(uname -s) == Darwin ]] && max=103
-  (( ${#dir} + 1 + ${#1} + 17 <= max )) ||
+  (( $(bytes "$dir") + 1 + $(bytes "$1") + 17 <= max )) ||
     die "node name '$1' is too long for a control socket under '$dir' (set a shorter BG_DIR)"
 }
 
