@@ -22,7 +22,7 @@ class StateDir(unittest.TestCase):
              if not k.startswith("BG_") and k != "CLAUDE_CODE_SESSION_ID"}
         e.update({"TMPDIR": self.tmp + "/", "BG_CONFIG": "/dev/null", "BG_NODES": "node1"})
         e.update(env)
-        return subprocess.run(["bash", str(BG), *args], env=e, capture_output=True, text=True)
+        return subprocess.run(["bash", str(BG), *args], env=e, capture_output=True, text=True, check=False)
 
     def test_default_per_user(self):
         self.assertEqual(self.bg("dir").stdout.strip(), f"{self.tmp}/pvebreakglass-{UID}")
