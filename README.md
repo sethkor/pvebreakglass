@@ -361,6 +361,7 @@ bg.sh sign <code>             # a throwaway key and a certificate for it
 bg.sh run <node> <cmd ...>    # run a command as root on a node in BG_NODES
 bg.sh status                  # minutes left, which node connections are open, logins per node
 bg.sh stop                    # close every connection, delete the key and the certificate
+bg.sh dir                     # the state directory in use (BG_DIR); the key is $(bg.sh dir)/k
 ```
 
 - **`sign`** pings the nodes in `BG_NODES` order and asks the first that answers. If none answers, your code isn't
@@ -380,21 +381,38 @@ bg.sh stop                    # close every connection, delete the key and the c
   again.
 - **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
   for anything running as your user.
-- **Run by hand, there's nothing to set:** with neither `BG_SESSION` nor `CLAUDE_CODE_SESSION_ID` in the
-  environment, `bg.sh` uses `$TMPDIR/pvebreakglass-<uid>`, and no agent is involved. Several terminals at once?
-  Give each its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
-- **In a coding agent's session**, `bg.sh` gets a directory of that session's own, so parallel sessions can't stop
-  each other's: with `BG_SESSION` (or Claude Code's `CLAUDE_CODE_SESSION_ID`) set and no `BG_DIR`, the default is
-  `$TMPDIR/pbg-<uid>-<first 8 characters of the session>`. Its subagents share the session's ID, and so its
-  certificate. A command you run from inside the session (Claude Code's `!` prefix, say) carries the ID too:
-  `BG_SESSION=` (set, empty) in front of it uses the per-user directory instead. A new session can't see an old
-  one's directory: `stop` before the session ends. When `status` or `stop` find nothing in their own directory,
-  they name your other default directories under the same `$TMPDIR`, each with the command to stop it. One may be
-  another session's, still in use: stop it only once that session has ended.
-- `bg.sh dir` prints the directory in use; the key is `$(bg.sh dir)/k`.
 - `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
   (`-F /dev/null`): each node must be reachable as `<node>` or `<node>.<BG_DOMAIN>` on port 22, with its host key
   already in `~/.ssh/known_hosts`.
+
+### By hand
+
+`bg.sh` needs no agent and nothing set beyond the client config: in a terminal, with neither `BG_SESSION` nor
+`CLAUDE_CODE_SESSION_ID` in the environment, it keeps its key, certificate and sockets in
+`$TMPDIR/pvebreakglass-<uid>`. Several terminals at once? Give each its own `BG_DIR`, so one's `stop` doesn't close
+the other's connections.
+
+### From a coding agent (Claude Code or another)
+
+An agent runs the same commands; you stay the one with the authenticator.
+
+- **Its own directory per session.** With `BG_SESSION` set, or Claude Code's `CLAUDE_CODE_SESSION_ID`, which
+  `bg.sh` reads by itself, and no `BG_DIR`, the default is `$TMPDIR/pbg-<uid>-<first 8 characters of the session>`,
+  so parallel sessions, and you in a terminal, can't stop each other's connections. Another agent: set
+  `BG_SESSION` to a per-session ID in its shell environment. Subagents share their session's ID, and so its
+  certificate.
+- **Commands you run inside the session** (Claude Code's `!` prefix, say) carry its ID too, so they use the
+  session's directory; `BG_SESSION=` (set, empty) in front of one uses your per-user directory instead.
+- **`stop` before the session ends:** a new session can't see an old one's directory. When `status` or `stop` find
+  nothing in their own directory, they name your other default directories under the same `$TMPDIR`, each with the
+  command to stop it. One may be another session's, still in use: stop it only once that session has ended.
+- **Rules worth giving the agent** (in its instructions, or a skill):
+  - Stage scripts and commands before asking you for a code: a node accepts a code only in its own
+    30-second step and the one either side, so at most a minute after your app shows it.
+  - Ask you for the code; never retry a used one.
+  - Touch only the nodes the job needs: each node's first `run` is announced.
+  - Never loop around `run`. Wait with the Proxmox VE API or other read-only tools, or inside one `run`.
+  - `bg.sh stop` at the end, even when the work failed.
 
 ### Client settings
 
