@@ -36,7 +36,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 CONFIG_FILE = "/etc/pvebreakglass/config"
 CONFIG_ENV = "PVEBREAKGLASS_CONFIG"   # from the process environment only: sshd passes a client none of its own
 BIN = "/usr/local/sbin/pvebreakglass"
