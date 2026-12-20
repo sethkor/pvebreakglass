@@ -15,8 +15,9 @@
 #                     choice, from your ssh config)
 #   BG_SIGN_VIA       a relay host instead: `ssh <relay> sign <code> ssh-ed25519 <key>` must print the certificate
 #   BG_DIR            where the key, certificate and control sockets live (default $TMPDIR/pvebreakglass-<uid>,
-#                     or $TMPDIR/pvebreakglass-<uid>-<session> with a session, below): mode 700, yours; at most 80
-#                     characters (a socket path is at most 104 bytes on macOS)
+#                     or $TMPDIR/pbg-<uid>-<first 8 characters of the session> with a session, below): mode 700,
+#                     yours; at most 80 characters, leaving room for <BG_DIR>/<node> and ssh's 17-character
+#                     suffix in a socket path (103 bytes on macOS, 107 on Linux; `run` checks)
 #   BG_SESSION        environment only: an agent session's ID (default CLAUDE_CODE_SESSION_ID), whose first 8
 #                     characters give the session its own default BG_DIR, so one session's `stop` can't close
 #                     another's masters; a BG_DIR set anywhere wins
@@ -59,7 +60,7 @@ else session=${CLAUDE_CODE_SESSION_ID:-} sname=CLAUDE_CODE_SESSION_ID; fi
 if [[ -n ${BG_DIR:-} ]]; then dir=$BG_DIR
 elif [[ -n $session ]]; then
   [[ $session =~ ^[A-Za-z0-9_-]{8} ]] || die "$sname '$session' must start with 8 letters, digits, - or _ (or set BG_DIR)"
-  dir=${tmp%/}/pbg-$uid-${session:0:8}   # short: a node's socket path must fit too (node_ok)
+  dir=${tmp%/}/pbg-$uid-${session:0:8}   # short: a node's socket path must fit too (node_fits)
 else dir=$base; fi
 (( ${#dir} <= 80 )) || die "BG_DIR '$dir' is too long for a control socket (at most 80 characters)"
 
