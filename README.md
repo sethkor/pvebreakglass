@@ -740,7 +740,8 @@ bg.sh sign 123456
 ```
 
 `bg.sh dir` needs the client from 0.3.0 on: put the new release's `client/bg.sh` in place of yours first. With an
-older client, the key is `"${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k"`.
+older client, the key is `"${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k"`, or `k` in the `BG_DIR` your
+client config sets, if it sets one.
 
 Each of its logins is a root login with the certificate, announced like any other. By hand: copy the new release's
 `bin/pvebreakglass` to every node and install it as in [Manual setup, step
