@@ -380,7 +380,13 @@ bg.sh stop                    # close every connection, delete the key and the c
   again.
 - **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
   for anything running as your user.
-- Several sessions at once? Give each its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
+- Several sessions at once? Each needs its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
+  A coding agent's session gets one by default: with `BG_SESSION` (or Claude Code's `CLAUDE_CODE_SESSION_ID`) set
+  and no `BG_DIR`, the default is `$TMPDIR/pvebreakglass-<uid>-<first 8 characters of the session>`. Its subagents
+  share the session's ID, and so its certificate. A new session can't see an old one's directory: `stop` before the
+  session ends. When `status` or `stop` find nothing in their own directory, they name your other ones, with the
+  command to stop each.
+- `bg.sh dir` prints the directory in use; the key is `$(bg.sh dir)/k`.
 - `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
   (`-F /dev/null`): each node must be reachable as `<node>` or `<node>.<BG_DOMAIN>` on port 22, with its host key
   already in `~/.ssh/known_hosts`.
@@ -396,7 +402,8 @@ file is read, never sourced; a setting already in the environment wins.
 | `BG_DOMAIN` | none | Appended to each node's name: `node1` becomes `root@node1.example.org` |
 | `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
 | `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
-| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters |
+| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`, with a session `…-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters |
+| `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` | An agent session's ID; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR` (environment only) |
 | `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
 | `BG_FORCE` | unset | `1` lets `run` go past `BG_MAX_LOGINS` (environment only) |
 
@@ -706,10 +713,10 @@ From the new release, sign in with break-glass first, since root has no password
 
 ```sh
 bg.sh sign 123456
-./setup.sh --identity "${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k" --domain example.org node1 node2 node3
+./setup.sh --identity "$(bg.sh dir)/k" --domain example.org node1 node2 node3
 ```
 
-If `BG_DIR` is set in your client config rather than the environment, use that directory. Each of its logins is a
+Each of its logins is a
 root login with the certificate, announced like any other. By hand: copy the new release's `bin/pvebreakglass` to
 every node and install it as in [Manual setup, step 1](#1-copy-the-script-and-config-to-every-node), leaving each
 node's `/etc/pvebreakglass/config` as it is, then run `pvebreakglass install` (without `--create-ca`) on each node
