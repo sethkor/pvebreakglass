@@ -90,7 +90,7 @@ echo "$sha  pvebreakglass-v$v.tar.gz" | sha256sum -c   # macOS: shasum -a 256 -c
 tar -xzf pvebreakglass-v$v.tar.gz && cd pvebreakglass-v$v
 ```
 
-It holds `setup.sh`, `bin/pvebreakglass`, `client/bg.sh` and `examples/config`; [Quick start](#quick-start) takes it
+It holds `setup.sh`, `bin/pvebreakglass`, `client/bg.sh`, `examples/config` and `examples/claude-skill/`; [Quick start](#quick-start) takes it
 from there.
 
 **Checking a release's provenance** (optional, anywhere with the [GitHub CLI](https://cli.github.com/)): each release
@@ -406,7 +406,10 @@ An agent runs the same commands; you stay the one with the authenticator.
 - **`stop` before the session ends:** a new session can't see an old one's directory. When `status` or `stop` find
   nothing in their own directory, they name your other default directories under the same `$TMPDIR`, each with the
   command to stop it. One may be another session's, still in use: stop it only once that session has ended.
-- **Rules worth giving the agent** (in its instructions, or a skill):
+- **Rules worth giving the agent** (in its instructions, or a skill;
+  [`examples/claude-skill/SKILL.md`](examples/claude-skill/SKILL.md) is one for Claude Code: copy its directory to
+  `.claude/skills/pvebreakglass/` in your project, or `~/.claude/skills/pvebreakglass/`, and add your site's
+  details):
   - Stage scripts and commands before asking you for a code: a node accepts a code only in its own
     30-second step and the one either side, so at most a minute after your app shows it.
   - Ask you for the code; never retry a used one.
@@ -425,7 +428,7 @@ file is read, never sourced; a setting already in the environment wins.
 | `BG_DOMAIN` | none | Appended to each node's name: `node1` becomes `root@node1.example.org` |
 | `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
 | `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
-| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`; with a session `$TMPDIR/pbg-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters, and short enough for `<BG_DIR>/<node>` plus 17 to fit a socket path (103 bytes on macOS, 107 on Linux), which `run` checks |
+| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`; with a session `$TMPDIR/pbg-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 bytes, and short enough for `<BG_DIR>/<node>` plus 17 to fit a socket path (103 bytes on macOS, 107 on Linux), which `run` checks |
 | `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` if set, else none | An agent session's ID; not needed by hand; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR`; set and empty, no session (environment only) |
 | `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
 | `BG_FORCE` | unset | `1` lets `run` go past `BG_MAX_LOGINS` (environment only) |

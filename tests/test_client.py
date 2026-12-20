@@ -69,8 +69,8 @@ class StateDir(unittest.TestCase):
         for cmd in ("stop", "status"):
             r = self.bg(cmd, CLAUDE_CODE_SESSION_ID="0123abcd")
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn(f"BG_DIR={left} bg.sh {cmd}", r.stderr)
-            self.assertIn(f"BG_DIR={user} bg.sh {cmd}", r.stderr)
+            self.assertIn(f"BG_DIR={left} {BG} {cmd}", r.stderr)   # the path it was run by
+            self.assertIn(f"BG_DIR={user} {BG} {cmd}", r.stderr)
             self.assertIn("may be a session still running", r.stderr)
             for other in ("linked00", "afile000", "otheruid"):
                 self.assertNotIn(other, r.stderr)
@@ -82,6 +82,12 @@ class StateDir(unittest.TestCase):
         r = self.bg("dir", TMPDIR=str(long), CLAUDE_CODE_SESSION_ID="0123abcd")
         self.assertEqual(r.returncode, 2)
         self.assertIn("too long for a control socket", r.stderr)
+
+    def test_length_in_bytes(self):
+        d = self.tmp + "/" + "\u00e9" * (75 - len(self.tmp))   # at most 75 characters, over 80 bytes
+        r = self.bg("dir", BG_DIR=d, LC_ALL="C.UTF-8", LANG="C.UTF-8")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("at most 80 bytes", r.stderr)
 
     def test_node_too_long_for_socket(self):
         d = self.tmp + "/" + "d" * (80 - len(self.tmp) - 1)
