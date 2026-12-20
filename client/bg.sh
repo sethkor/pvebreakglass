@@ -52,21 +52,24 @@ domain=${BG_DOMAIN:-}
 max_logins=${BG_MAX_LOGINS:-3}
 [[ $max_logins =~ ^[1-9][0-9]*$ ]] || die "BG_MAX_LOGINS must be 1 or more"
 [[ -z $domain || $domain =~ ^[A-Za-z0-9.-]+$ ]] || die "BG_DOMAIN '$domain' isn't a domain name"
-tmp=${TMPDIR:-/tmp}; base=${tmp%/}/pvebreakglass-$(id -u)
-if [[ -n ${BG_SESSION:-} ]]; then session=$BG_SESSION sname=BG_SESSION
+tmp=${TMPDIR:-/tmp}; uid=$(id -u); base=${tmp%/}/pvebreakglass-$uid
+# a set but empty BG_SESSION means no session: the per-user default even inside an agent session
+if [[ -n ${BG_SESSION+set} ]]; then session=$BG_SESSION sname=BG_SESSION
 else session=${CLAUDE_CODE_SESSION_ID:-} sname=CLAUDE_CODE_SESSION_ID; fi
 if [[ -n ${BG_DIR:-} ]]; then dir=$BG_DIR
 elif [[ -n $session ]]; then
   [[ $session =~ ^[A-Za-z0-9_-]{8} ]] || die "$sname '$session' must start with 8 letters, digits, - or _ (or set BG_DIR)"
-  dir=$base-${session:0:8}
+  dir=${tmp%/}/pbg-$uid-${session:0:8}   # short: a node's socket path must fit too (node_ok)
 else dir=$base; fi
 (( ${#dir} <= 80 )) || die "BG_DIR '$dir' is too long for a control socket (at most 80 characters)"
 
-# status and stop see only their own dir: name the user's other default dirs, such as one a session left behind
+# status and stop see only their own dir: name the user's other default dirs under this TMPDIR. One may be a
+# session's left behind, or another session's still running, so it's named, never touched.
 others() {
   local d
-  for d in "$base" "$base"-*; do
-    [[ -d $d && ! -L $d && -O $d && $d != "$dir" ]] && echo "bg: another state dir of yours: $d (BG_DIR=$d bg.sh $1)" >&2
+  for d in "$base" "${tmp%/}/pbg-$uid"-*; do
+    [[ -d $d && ! -L $d && -O $d && $d != "$dir" ]] || continue
+    printf 'bg: another state dir of yours: %s; it may be a session still running: only once that session has ended, BG_DIR=%q bg.sh %s\n' "$d" "$d" "$1" >&2
   done
   return 0
 }
@@ -79,6 +82,14 @@ node_ok() {
   [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "unknown node '$1'"
   for n in $nodes; do [[ $n == "$1" ]] && return 0; done
   die "unknown node '$1' (BG_NODES has: $nodes)"
+}
+# ssh first binds its control socket as <ControlPath>.<16 random characters>, and a socket path is at most 103 bytes
+# on macOS (107 on Linux): refuse here rather than have the master fail with ssh's own error
+node_fits() {
+  local max=107
+  [[ $(uname -s) == Darwin ]] && max=103
+  (( ${#dir} + 1 + ${#1} + 17 <= max )) ||
+    die "node name '$1' is too long for a control socket under '$dir' (set a shorter BG_DIR)"
 }
 
 # The state directory: made private here, or, if it's already there, ours, not a link, and private. A shared /tmp
@@ -157,7 +168,7 @@ case $cmd in
     ssh-keygen -L -f "$dir/k-cert.pub" | grep -m1 'Valid:' | sed 's/^ */bg: certificate /'
     ;;
   run)
-    node=${1:-}; [[ -n $node ]] || die "usage: bg.sh run <node> <command ...>"; node_ok "$node"; shift
+    node=${1:-}; [[ -n $node ]] || die "usage: bg.sh run <node> <command ...>"; node_ok "$node"; node_fits "$node"; shift
     (( $# )) || die "usage: bg.sh run <node> <command ...> (no interactive shells: give the command)"
     [[ -e $dir ]] || die "no key in $dir: bg.sh sign <code> first"
     check_dir
