@@ -351,7 +351,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.2.0
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.3.0
 ```
 
 ## Using the client
@@ -739,6 +739,9 @@ bg.sh sign 123456
 ./setup.sh --identity "$(bg.sh dir)/k" --domain example.org node1 node2 node3
 ```
 
+`bg.sh dir` needs the client from 0.3.0 on: put the new release's `client/bg.sh` in place of yours first. With an
+older client, the key is `"${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k"`.
+
 Each of its logins is a root login with the certificate, announced like any other. By hand: copy the new release's
 `bin/pvebreakglass` to every node and install it as in [Manual setup, step
 1](#1-copy-the-script-and-config-to-every-node), leaving each node's `/etc/pvebreakglass/config` as it is, then run
@@ -747,6 +750,12 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
+- **0.3.0:** for running `bg.sh` from a coding agent
+  ([From a coding agent](#from-a-coding-agent-claude-code-or-another)). `client/bg.sh` gives each agent session its own state directory (`BG_SESSION`, or Claude Code's
+  `CLAUDE_CODE_SESSION_ID`), adds `bg.sh dir`, names leftover state directories in `status` and `stop`, and refuses
+  a node whose control-socket path is too long; run by hand, it behaves as before. `examples/claude-skill/` is an
+  example Claude Code skill. `bin/pvebreakglass` is unchanged apart from the version, so the nodes need nothing:
+  upgrade the client (replace `bg.sh`), and the nodes only if you like.
 - **0.2.0:** adds `setup.sh`, which sets up every node and a client key from one machine ([Quick start](#quick-start);
   the steps by hand are now [Manual setup](#manual-setup)). `bin/pvebreakglass` and `client/bg.sh` are unchanged
   apart from the version, so the nodes need nothing: upgrading them is optional.
