@@ -751,12 +751,14 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
-- **0.3.0:** for running `bg.sh` from a coding agent
-  ([From a coding agent](#from-a-coding-agent-claude-code-or-another)). `client/bg.sh` gives each agent session its own state directory (`BG_SESSION`, or Claude Code's
-  `CLAUDE_CODE_SESSION_ID`), adds `bg.sh dir`, names leftover state directories in `status` and `stop`, and refuses
-  a node whose control-socket path is too long; run by hand, it behaves as before. `examples/claude-skill/` is an
-  example Claude Code skill. `bin/pvebreakglass` is unchanged apart from the version, so the nodes need nothing:
-  upgrade the client (replace `bg.sh`), and the nodes only if you like.
+- **0.3.0:** for running `bg.sh` from a coding agent ([From a coding
+  agent](#from-a-coding-agent-claude-code-or-another)). `client/bg.sh` gives each agent session its own state
+  directory (`BG_SESSION`, or Claude Code's `CLAUDE_CODE_SESSION_ID`), adds `bg.sh dir` and names leftover state
+  directories in `status` and `stop`. Run by hand it behaves as before, with two checks made exact: `BG_DIR`'s limit
+  of 80 is now in bytes rather than characters (it differs only for a non-ASCII path), and `run` refuses a node whose
+  control-socket path is too long instead of failing inside ssh. `examples/claude-skill/` is an example Claude Code
+  skill. `bin/pvebreakglass` is unchanged apart from the version, so the nodes need nothing: upgrade the client
+  (replace `bg.sh`), and the nodes only if you like.
 - **0.2.0:** adds `setup.sh`, which sets up every node and a client key from one machine ([Quick start](#quick-start);
   the steps by hand are now [Manual setup](#manual-setup)). `bin/pvebreakglass` and `client/bg.sh` are unchanged
   apart from the version, so the nodes need nothing: upgrading them is optional.
