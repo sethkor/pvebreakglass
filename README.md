@@ -380,13 +380,17 @@ bg.sh stop                    # close every connection, delete the key and the c
   again.
 - **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
   for anything running as your user.
-- Several sessions at once? Each needs its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
-  A coding agent's session gets one by default: with `BG_SESSION` (or Claude Code's `CLAUDE_CODE_SESSION_ID`) set
-  and no `BG_DIR`, the default is `$TMPDIR/pbg-<uid>-<first 8 characters of the session>`; `BG_SESSION=` (set,
-  empty) keeps the per-user default. Its subagents share the session's ID, and so its certificate. A new session
-  can't see an old one's directory: `stop` before the session ends. When `status` or `stop` find nothing in their
-  own directory, they name your other default directories under the same `$TMPDIR`, each with the command to stop
-  it. One may be another session's, still in use: stop it only once that session has ended.
+- **Run by hand, there's nothing to set:** with neither `BG_SESSION` nor `CLAUDE_CODE_SESSION_ID` in the
+  environment, `bg.sh` uses `$TMPDIR/pvebreakglass-<uid>`, and no agent is involved. Several terminals at once?
+  Give each its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
+- **In a coding agent's session**, `bg.sh` gets a directory of that session's own, so parallel sessions can't stop
+  each other's: with `BG_SESSION` (or Claude Code's `CLAUDE_CODE_SESSION_ID`) set and no `BG_DIR`, the default is
+  `$TMPDIR/pbg-<uid>-<first 8 characters of the session>`. Its subagents share the session's ID, and so its
+  certificate. A command you run from inside the session (Claude Code's `!` prefix, say) carries the ID too:
+  `BG_SESSION=` (set, empty) in front of it uses the per-user directory instead. A new session can't see an old
+  one's directory: `stop` before the session ends. When `status` or `stop` find nothing in their own directory,
+  they name your other default directories under the same `$TMPDIR`, each with the command to stop it. One may be
+  another session's, still in use: stop it only once that session has ended.
 - `bg.sh dir` prints the directory in use; the key is `$(bg.sh dir)/k`.
 - `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
   (`-F /dev/null`): each node must be reachable as `<node>` or `<node>.<BG_DOMAIN>` on port 22, with its host key
@@ -404,7 +408,7 @@ file is read, never sourced; a setting already in the environment wins.
 | `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
 | `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
 | `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`; with a session `$TMPDIR/pbg-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters, and short enough for `<BG_DIR>/<node>` plus 17 to fit a socket path (103 bytes on macOS, 107 on Linux), which `run` checks |
-| `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` | An agent session's ID; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR`; set and empty, no session (environment only) |
+| `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` if set, else none | An agent session's ID; not needed by hand; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR`; set and empty, no session (environment only) |
 | `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
 | `BG_FORCE` | unset | `1` lets `run` go past `BG_MAX_LOGINS` (environment only) |
 
