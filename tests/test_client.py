@@ -84,7 +84,7 @@ class StateDir(unittest.TestCase):
         self.assertIn("too long for a control socket", r.stderr)
 
     def test_length_in_bytes(self):
-        d = self.tmp + "/" + "\u00e9" * (75 - len(self.tmp))   # at most 75 characters, over 80 bytes
+        d = self.tmp + "/" + "\u00e9" * (75 - len(self.tmp))   # 76 characters, over 80 bytes
         r = self.bg("dir", BG_DIR=d, LC_ALL="C.UTF-8", LANG="C.UTF-8")
         self.assertEqual(r.returncode, 2)
         self.assertIn("at most 80 bytes", r.stderr)

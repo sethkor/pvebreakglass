@@ -1,14 +1,14 @@
 ---
 name: pvebreakglass
-description: Root on a Proxmox VE node through pvebreakglass's bg.sh (a one-hour root SSH certificate from a 6-digit code). Use before any `bg.sh sign`, `bg.sh run`, any `ssh root@<node>`, or asking the user for a code. One code per job, one master connection per node, never poll or loop as root, always `bg.sh stop`; every certificate and root login is announced to the user's alert channel.
+description: Root on a Proxmox VE node through pvebreakglass's bg.sh (a short-lived root SSH certificate from a 6-digit code). Use before any `bg.sh sign`, `bg.sh run`, any `ssh root@<node>`, or asking the user for a code. One code per job, one master connection per node, never poll or loop as root, always `bg.sh stop`; every certificate and root login is announced to the user's alert channel.
 ---
 
 # Break-glass root with pvebreakglass
 
 An example skill for a coding agent (written for Claude Code; the rules fit any agent). Copy this directory to
-`.claude/skills/pvebreakglass/` in your project, or `~/.claude/skills/pvebreakglass/` for every project, and add
-your own site's details below the rules: which nodes, which read-only tools to use instead of root, where the
-change log is kept.
+`.claude/skills/pvebreakglass/` in your project, or `~/.claude/skills/pvebreakglass/` for every project, and add your
+own site's details below the rules: which nodes, the certificate's lifetime if not an hour, which read-only tools to
+use instead of root, where the change log is kept.
 
 Root through pvebreakglass is loud on purpose: every certificate, every wrong code and every new root login is
 announced. A loop of root logins floods the channel the user watches for real alerts, so the rules below keep root
@@ -24,13 +24,14 @@ work to one code, one login per node and as few commands as possible.
    one either side, so it's good for at most about a minute after the user's app shows it. Write and check scripts,
    payloads and config first, and have the exact `bg.sh run` commands ready; then ask, and run `bg.sh sign` as the
    very next step.
-4. **One code, one certificate, one hour.** Plan the root work to finish inside it, and say up front if a long job
-   may need a second code.
+4. **One code, one certificate.** It lasts the nodes' `CERT_MINUTES`, an hour by default; `bg.sh sign` prints its
+   validity and `bg.sh status` the minutes left. Plan the root work to finish inside it, and say up front if a long
+   job may need a second code.
 
 ## Use it through bg.sh
 
 ```sh
-bg.sh sign 123456                    # throwaway key + 1-hour root certificate
+bg.sh sign 123456                    # throwaway key + short-lived root certificate
 bg.sh run node1 pveversion           # first run per node opens its master: one login, one announcement
 bg.sh run node1 'zfs list -H -o name' # later runs reuse it: no new login
 bg.sh run node1 bash -s < script.sh  # a longer script: on stdin, as one command
