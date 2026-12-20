@@ -361,6 +361,7 @@ bg.sh sign <code>             # a throwaway key and a certificate for it
 bg.sh run <node> <cmd ...>    # run a command as root on a node in BG_NODES
 bg.sh status                  # minutes left, which node connections are open, logins per node
 bg.sh stop                    # close every connection, delete the key and the certificate
+bg.sh dir                     # the state directory in use (BG_DIR); the key is $(bg.sh dir)/k
 ```
 
 - **`sign`** pings the nodes in `BG_NODES` order and asks the first that answers. If none answers, your code isn't
@@ -380,10 +381,38 @@ bg.sh stop                    # close every connection, delete the key and the c
   again.
 - **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
   for anything running as your user.
-- Several sessions at once? Give each its own `BG_DIR`, so one's `stop` doesn't close the other's connections.
 - `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
   (`-F /dev/null`): each node must be reachable as `<node>` or `<node>.<BG_DOMAIN>` on port 22, with its host key
   already in `~/.ssh/known_hosts`.
+
+### By hand
+
+`bg.sh` needs no agent and nothing set beyond the client config: in a terminal, with neither `BG_SESSION` nor
+`CLAUDE_CODE_SESSION_ID` in the environment, it keeps its key, certificate and sockets in
+`$TMPDIR/pvebreakglass-<uid>`. Several terminals at once? Give each its own `BG_DIR`, so one's `stop` doesn't close
+the other's connections.
+
+### From a coding agent (Claude Code or another)
+
+An agent runs the same commands; you stay the one with the authenticator.
+
+- **Its own directory per session.** With `BG_SESSION` set, or Claude Code's `CLAUDE_CODE_SESSION_ID`, which
+  `bg.sh` reads by itself, and no `BG_DIR`, the default is `$TMPDIR/pbg-<uid>-<first 8 characters of the session>`,
+  so parallel sessions, and you in a terminal, can't stop each other's connections. Another agent: set
+  `BG_SESSION` to a per-session ID in its shell environment. Subagents share their session's ID, and so its
+  certificate.
+- **Commands you run inside the session** (Claude Code's `!` prefix, say) carry its ID too, so they use the
+  session's directory; `BG_SESSION=` (set, empty) in front of one uses your per-user directory instead.
+- **`stop` before the session ends:** a new session can't see an old one's directory. When `status` or `stop` find
+  nothing in their own directory, they name your other default directories under the same `$TMPDIR`, each with the
+  command to stop it. One may be another session's, still in use: stop it only once that session has ended.
+- **Rules worth giving the agent** (in its instructions, or a skill):
+  - Stage scripts and commands before asking you for a code: a node accepts a code only in its own
+    30-second step and the one either side, so at most a minute after your app shows it.
+  - Ask you for the code; never retry a used one.
+  - Touch only the nodes the job needs: each node's first `run` is announced.
+  - Never loop around `run`. Wait with the Proxmox VE API or other read-only tools, or inside one `run`.
+  - `bg.sh stop` at the end, even when the work failed.
 
 ### Client settings
 
@@ -396,7 +425,8 @@ file is read, never sourced; a setting already in the environment wins.
 | `BG_DOMAIN` | none | Appended to each node's name: `node1` becomes `root@node1.example.org` |
 | `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
 | `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
-| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters |
+| `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`; with a session `$TMPDIR/pbg-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 characters, and short enough for `<BG_DIR>/<node>` plus 17 to fit a socket path (103 bytes on macOS, 107 on Linux), which `run` checks |
+| `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` if set, else none | An agent session's ID; not needed by hand; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR`; set and empty, no session (environment only) |
 | `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
 | `BG_FORCE` | unset | `1` lets `run` go past `BG_MAX_LOGINS` (environment only) |
 
@@ -706,16 +736,16 @@ From the new release, sign in with break-glass first, since root has no password
 
 ```sh
 bg.sh sign 123456
-./setup.sh --identity "${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k" --domain example.org node1 node2 node3
+./setup.sh --identity "$(bg.sh dir)/k" --domain example.org node1 node2 node3
 ```
 
-If `BG_DIR` is set in your client config rather than the environment, use that directory. Each of its logins is a
-root login with the certificate, announced like any other. By hand: copy the new release's `bin/pvebreakglass` to
-every node and install it as in [Manual setup, step 1](#1-copy-the-script-and-config-to-every-node), leaving each
-node's `/etc/pvebreakglass/config` as it is, then run `pvebreakglass install` (without `--create-ca`) on each node
-again. Either way `install` rewrites what it manages and restarts the login watcher, which otherwise keeps running the
-old code until the node reboots. `pvebreakglass status` shows the new version. Keep the nodes on the same release.
-Anything else a release needs is in its entry here, newest first.
+Each of its logins is a root login with the certificate, announced like any other. By hand: copy the new release's
+`bin/pvebreakglass` to every node and install it as in [Manual setup, step
+1](#1-copy-the-script-and-config-to-every-node), leaving each node's `/etc/pvebreakglass/config` as it is, then run
+`pvebreakglass install` (without `--create-ca`) on each node again. Either way `install` rewrites what it manages and
+restarts the login watcher, which otherwise keeps running the old code until the node reboots. `pvebreakglass status`
+shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
+first.
 
 - **0.2.0:** adds `setup.sh`, which sets up every node and a client key from one machine ([Quick start](#quick-start);
   the steps by hand are now [Manual setup](#manual-setup)). `bin/pvebreakglass` and `client/bg.sh` are unchanged

@@ -5,6 +5,7 @@
 #   bg.sh run <node> <cmd ...>    run a command as root on a node, through that node's master connection
 #   bg.sh status                  how long the certificate has left, which masters are open, logins per node
 #   bg.sh stop                    close every master, delete the key and the certificate
+#   bg.sh dir                     print the state directory (BG_DIR, below), where `sign` puts the key: $(bg.sh dir)/k
 #
 # Settings (environment, or KEY=VALUE lines in $BG_CONFIG, default ~/.config/pvebreakglass/client; the environment
 # wins):
@@ -13,8 +14,13 @@
 #   BG_SIGN_IDENTITY  the key whose authorized_keys line on the nodes runs `pvebreakglass sign` (default: ssh's own
 #                     choice, from your ssh config)
 #   BG_SIGN_VIA       a relay host instead: `ssh <relay> sign <code> ssh-ed25519 <key>` must print the certificate
-#   BG_DIR            where the key, certificate and control sockets live (default $TMPDIR/pvebreakglass-<uid>):
-#                     mode 700, yours; at most 80 characters (a socket path is at most 104 bytes on macOS)
+#   BG_DIR            where the key, certificate and control sockets live (default $TMPDIR/pvebreakglass-<uid>,
+#                     or $TMPDIR/pbg-<uid>-<first 8 characters of the session> with a session, below): mode 700,
+#                     yours; at most 80 characters, leaving room for <BG_DIR>/<node> and ssh's 17-character
+#                     suffix in a socket path (103 bytes on macOS, 107 on Linux; `run` checks)
+#   BG_SESSION        environment only: an agent session's ID (default CLAUDE_CODE_SESSION_ID), whose first 8
+#                     characters give the session its own default BG_DIR, so one session's `stop` can't close
+#                     another's masters; a BG_DIR set anywhere wins
 #   BG_MAX_LOGINS     new root logins per node per certificate before `run` refuses (default 3; BG_FORCE=1 overrides)
 #
 # Every certificate and every new root login is announced, so the first `run` per node opens a master and later ones
@@ -47,9 +53,27 @@ domain=${BG_DOMAIN:-}
 max_logins=${BG_MAX_LOGINS:-3}
 [[ $max_logins =~ ^[1-9][0-9]*$ ]] || die "BG_MAX_LOGINS must be 1 or more"
 [[ -z $domain || $domain =~ ^[A-Za-z0-9.-]+$ ]] || die "BG_DOMAIN '$domain' isn't a domain name"
-dir=${BG_DIR:-${TMPDIR:-/tmp}}
-[[ -n ${BG_DIR:-} ]] || dir=${dir%/}/pvebreakglass-$(id -u)
+tmp=${TMPDIR:-/tmp}; uid=$(id -u); base=${tmp%/}/pvebreakglass-$uid
+# a set but empty BG_SESSION means no session: the per-user default even inside an agent session
+if [[ -n ${BG_SESSION+set} ]]; then session=$BG_SESSION sname=BG_SESSION
+else session=${CLAUDE_CODE_SESSION_ID:-} sname=CLAUDE_CODE_SESSION_ID; fi
+if [[ -n ${BG_DIR:-} ]]; then dir=$BG_DIR
+elif [[ -n $session ]]; then
+  [[ $session =~ ^[A-Za-z0-9_-]{8} ]] || die "$sname '$session' must start with 8 letters, digits, - or _ (or set BG_DIR)"
+  dir=${tmp%/}/pbg-$uid-${session:0:8}   # short: a node's socket path must fit too (node_fits)
+else dir=$base; fi
 (( ${#dir} <= 80 )) || die "BG_DIR '$dir' is too long for a control socket (at most 80 characters)"
+
+# status and stop see only their own dir: name the user's other default dirs under this TMPDIR. One may be a
+# session's left behind, or another session's still running, so it's named, never touched.
+others() {
+  local d
+  for d in "$base" "${tmp%/}/pbg-$uid"-*; do
+    [[ -d $d && ! -L $d && -O $d && $d != "$dir" ]] || continue
+    printf 'bg: another state dir of yours: %s; it may be a session still running: only once that session has ended, BG_DIR=%q bg.sh %s\n' "$d" "$d" "$1" >&2
+  done
+  return 0
+}
 
 host() { if [[ -n $domain ]]; then echo "$1.$domain"; else echo "$1"; fi; }
 
@@ -59,6 +83,14 @@ node_ok() {
   [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "unknown node '$1'"
   for n in $nodes; do [[ $n == "$1" ]] && return 0; done
   die "unknown node '$1' (BG_NODES has: $nodes)"
+}
+# ssh first binds its control socket as <ControlPath>.<16 random characters>, and a socket path is at most 103 bytes
+# on macOS (107 on Linux): refuse here rather than have the master fail with ssh's own error
+node_fits() {
+  local max=107
+  [[ $(uname -s) == Darwin ]] && max=103
+  (( ${#dir} + 1 + ${#1} + 17 <= max )) ||
+    die "node name '$1' is too long for a control socket under '$dir' (set a shorter BG_DIR)"
 }
 
 # The state directory: made private here, or, if it's already there, ours, not a link, and private. A shared /tmp
@@ -137,7 +169,7 @@ case $cmd in
     ssh-keygen -L -f "$dir/k-cert.pub" | grep -m1 'Valid:' | sed 's/^ */bg: certificate /'
     ;;
   run)
-    node=${1:-}; [[ -n $node ]] || die "usage: bg.sh run <node> <command ...>"; node_ok "$node"; shift
+    node=${1:-}; [[ -n $node ]] || die "usage: bg.sh run <node> <command ...>"; node_ok "$node"; node_fits "$node"; shift
     (( $# )) || die "usage: bg.sh run <node> <command ...> (no interactive shells: give the command)"
     [[ -e $dir ]] || die "no key in $dir: bg.sh sign <code> first"
     check_dir
@@ -181,7 +213,7 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
     ssh "${o[@]}" -o ControlMaster=no "root@$h" -- "$@"
     ;;
   status)
-    [[ -e $dir ]] || { echo "certificate: none ($dir doesn't exist)"; exit 0; }
+    [[ -e $dir ]] || { echo "certificate: none ($dir doesn't exist)"; others status; exit 0; }
     check_dir
     if left=$(cert_left); then echo "certificate: $((left / 60)) min left"
     else echo "certificate: none valid in $dir"; fi
@@ -193,7 +225,7 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
     done
     ;;
   stop)
-    [[ -e $dir || -L $dir ]] || { echo "bg: nothing to stop in $dir"; exit 0; }
+    [[ -e $dir || -L $dir ]] || { echo "bg: nothing to stop in $dir"; others stop; exit 0; }
     [[ -d $dir && ! -L $dir && -O $dir ]] || die "$dir isn't your own directory (another user may have made it): set BG_DIR"
     me=${0##*/}
     for f in "$dir"/watch-*; do   # only while it's still a watcher: a pid can be reused after a reboot
@@ -207,5 +239,6 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
     rmdir "$dir" 2>/dev/null || echo "bg: $dir holds other files; left it in place" >&2
     echo "bg: masters closed, key and certificate deleted"
     ;;
-  *) die "usage: bg.sh sign <code> | run <node> <cmd ...> | status | stop" ;;
+  dir) echo "$dir" ;;
+  *) die "usage: bg.sh sign <code> | run <node> <cmd ...> | status | stop | dir" ;;
 esac

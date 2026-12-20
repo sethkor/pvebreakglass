@@ -15,8 +15,7 @@
 #                     otherwise (so a second CA can't appear by accident). Without it, a cluster with no CA is refused
 #   --identity FILE   log in to the nodes with this key (and its certificate beside it) only. On a cluster already set
 #                     up, root has no password or standing key left: `bg.sh sign <code>`, then --identity with
-#                     bg.sh's key, $BG_DIR/k (BG_DIR from the environment or bg.sh's client config; default
-#                     ${TMPDIR:-/tmp}/pvebreakglass-<uid>/k)
+#                     bg.sh's key, $(bg.sh dir)/k
 #   --yes             don't ask before changing anything
 #
 # What it does, in order (the README's Manual setup is the same steps by hand):
