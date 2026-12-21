@@ -506,10 +506,10 @@ lockout covers them all. It exits 0 and prints nothing when the code is accepted
 (wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret, the lock held too long, a
 broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a
 lockout are announced as for `sign`, with `WHAT` in the text and `root` as `<who>`; an accepted one is only logged
-(`event=accepted`), since your tool announces what it does. `WHAT` is up to 64 letters, digits, spaces and `._:/()-`,
-starting with a letter and never with 3 digits in a row, so a code passed by mistake as `WHAT` is refused and never
-logged. `check-code` always reads `/etc/pvebreakglass/config`, like `sign`: `PVEBREAKGLASS_CONFIG` is ignored, so a
-caller's environment can't point the check at another secret.
+(`event=accepted`), since your tool announces what it does. `WHAT` is up to 64 letters, digits, spaces and `_()-` (no
+`.`, `:` or `/`, so it can't be a link), starting with a letter and never with 3 digits in a row, so a code passed by
+mistake as `WHAT` is refused and never logged. `check-code` always reads `/etc/pvebreakglass/config`, like `sign`:
+`PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't point the check at another secret.
 
 ## What install changes on a node
 

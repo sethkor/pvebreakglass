@@ -58,7 +58,8 @@ CODE = re.compile(r"^[0-9]{6}\Z")
 DIGITS = re.compile(r"^[0-9]+\Z")
 ED25519 = re.compile(r"^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")   # the base64 of an ed25519 public key
 CA_PUB = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}\Z")
-WHAT = re.compile(r"^[A-Za-z][A-Za-z0-9 ._:/()-]{0,63}\Z")   # check-code's action, as announced and logged:
+WHAT = re.compile(r"^[A-Za-z][A-Za-z0-9 _()-]{0,63}\Z")   # check-code's action, as announced and logged (no
+                                                        # . : / so it can't be a link or a domain chat apps link):
 DIGIT_RUN = re.compile(r"[0-9]{3}")                       # never 3 digits in a row, so a code given by mistake as
                                                           # WHAT (or half of "123 456") can't reach the journal
 NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")          # who asked: --as NAME, or the name part of a relay's by=
@@ -531,7 +532,7 @@ def check_code(cfg, rest, stdin=None):
     action and announces it; a wrong code and a lockout are announced here, with WHAT in the text."""
     r = Run(cfg, "root", "local")
     if len(rest) != 1 or not WHAT.match(rest[0]) or DIGIT_RUN.search(rest[0]):   # never echoes a bad WHAT
-        r.refuse("usage: check-code WHAT, with the code on stdin (WHAT: up to 64 letters, digits, spaces and ._:/()-, "
+        r.refuse("usage: check-code WHAT, with the code on stdin (WHAT: up to 64 letters, digits, spaces and _()-, "
                  "starting with a letter, never 3 digits in a row)")
     what = rest[0]
     stdin = stdin or sys.stdin
