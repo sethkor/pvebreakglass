@@ -57,7 +57,9 @@ CODE = re.compile(r"^[0-9]{6}\Z")
 DIGITS = re.compile(r"^[0-9]+\Z")
 ED25519 = re.compile(r"^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")   # the base64 of an ed25519 public key
 CA_PUB = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}\Z")
-WHAT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,63}\Z")   # check-code's action, as announced
+WHAT = re.compile(r"^[A-Za-z][A-Za-z0-9 ._:/()-]{0,63}\Z")   # check-code's action, as announced and logged:
+DIGIT_RUN = re.compile(r"[0-9]{3}")                       # never 3 digits in a row, so a code given by mistake as
+                                                          # WHAT (or half of "123 456") can't reach the journal
 NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")          # who asked: --as NAME, or the name part of a relay's by=
 WHO = re.compile(r"^([a-z][a-z0-9_-]{0,31})@([0-9A-Fa-f.:]{2,45})\Z")
 
@@ -354,7 +356,7 @@ class Run:
 
     @contextlib.contextmanager
     def sign_lock(self):
-        """The signing lock, in a directory that is root's own, mode 700 (made here if missing), so no other user can
+        """The code lock (sign's and check-code's), in a directory that is root's own, mode 700 (made here if missing), so no other user can
         open the lock file at all, whatever its own mode: nothing is ever replaced or unlinked, so every request
         locks the same file. A bounded wait: a stuck holder refuses this request (its code not spent) rather than
         hang it."""
@@ -527,8 +529,9 @@ def check_code(cfg, rest, stdin=None):
     so a code works once across sign and every check-code, and one lockout covers them all. The caller does the
     action and announces it; a wrong code and a lockout are announced here, with WHAT in the text."""
     r = Run(cfg, "root", "local")
-    if len(rest) != 1 or not WHAT.match(rest[0]):
-        r.refuse("usage: check-code WHAT, with the code on stdin (WHAT: up to 64 letters, digits, spaces and ._:/()-)")
+    if len(rest) != 1 or not WHAT.match(rest[0]) or DIGIT_RUN.search(rest[0]):   # never echoes a bad WHAT
+        r.refuse("usage: check-code WHAT, with the code on stdin (WHAT: up to 64 letters, digits, spaces and ._:/()-, "
+                 "starting with a letter, never 3 digits in a row)")
     what = rest[0]
     stdin = stdin or sys.stdin
     if stdin is None or stdin.isatty():
@@ -864,8 +867,8 @@ def main(argv):
         sys.exit(USAGE)
     if os.geteuid() != 0:
         sys.exit(f"pvebreakglass {cmd}: run it as root")
-    try:
-        cfg = load_config()
+    try:   # check-code gates another root action: like sign, never on a config the environment chose
+        cfg = load_config(CONFIG_FILE if cmd == "check-code" else None)
         if cmd in ("enrol", "enroll"):
             enrol(cfg)
         elif cmd == "watch-root":

@@ -506,7 +506,10 @@ exactly as `sign` does, with the same secret, state and lock: a code works once 
 code itself is refused (wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret,
 the lock held too long, a broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a lockout are announced as for `sign`, with `WHAT` in the
 text and `root` as `<who>`; an accepted one is only logged (`event=accepted`), since your tool announces what it
-does. `WHAT` is up to 64 letters, digits, spaces and `._:/()-`.
+does. `WHAT` is up to 64 letters, digits, spaces and `._:/()-`, starting with a letter and never with 3 digits in
+a row, so a code passed by mistake as `WHAT` is refused and never logged. `check-code` always reads
+`/etc/pvebreakglass/config`, like `sign`: `PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't point
+the check at another secret.
 
 ## What install changes on a node
 
@@ -680,7 +683,7 @@ own to check, so whatever calls it decides who may ask.
 | Your authenticator | Generate codes | Use them without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, no code), which kills the old secret at once |
 | The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor (Proxmox VE's TFA) and keep it off untrusted networks |
 | Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated **and** the authenticator re-enrolled; wipe a departed node's disks |
-| A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the signing lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
+| A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the code lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
 | Anyone who can reach a node's SSH port | Try logins, which sshd logs | Post a false "login" announcement with a crafted user name (the watcher matches whole lines from their start); log in, or hide a real login |
 
 ### Limits

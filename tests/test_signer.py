@@ -192,7 +192,8 @@ class CodeCheckTest(unittest.TestCase):
         for what, code in (("deploy override", "12345\n"), ("deploy override", "1234567"), ("deploy override", ""),
                            ("deploy override", c + "\r\n"), ("deploy override", " " + c),
                            ("-x", code_at(self.now)), ("a\nb", code_at(self.now)), ("x" * 65, code_at(self.now)),
-                           ("", code_at(self.now))):
+                           ("", code_at(self.now)), (c, ""), (c[:3] + " " + c[3:], ""), ("x" + c, ""),
+                           ("1st try", c)):
             with self.assertRaises(SystemExit) as e:
                 self.verb(code, what)
             self.assertNotEqual(e.exception.code, pbg.REFUSED, (what, code))
@@ -208,16 +209,19 @@ class CodeCheckTest(unittest.TestCase):
             pbg.check_code(self.cfg, ["a", "b"], io.StringIO(code_at(self.now)))
         st = pbg.load_state(self.cfg, now=self.now)
         self.assertEqual((st["last"], st["fails"], self.vposts), (0, [], []))
-        self.assertFalse(any(code_at(self.now) in line for line in self.lines))
+        self.assertFalse(any(code_at(self.now) in line or c[:3] in line for line in self.lines))
+        self.verb(c, "deploy 2 of 3 (retry: 1/2)")   # digits, but never 3 in a row: fine
 
     def test_main_runs_it_as_root_only(self):
         with mock.patch.object(pbg.os, "geteuid", return_value=1000), self.assertRaises(SystemExit) as e:
             pbg.main(["check-code", "deploy override"])
         self.assertIn("run it as root", str(e.exception.code))
         with mock.patch.object(pbg.os, "geteuid", return_value=0), \
-                mock.patch.object(pbg, "load_config", return_value=self.cfg), \
-                mock.patch.object(pbg.sys, "stdin", io.StringIO(code_at(self.now) + "\n")):
+                mock.patch.object(pbg, "load_config", return_value=self.cfg) as lc, \
+                mock.patch.object(pbg.sys, "stdin", io.StringIO(code_at(self.now) + "\n")), \
+                mock.patch.dict(pbg.os.environ, {"PVEBREAKGLASS_CONFIG": "/elsewhere"}):
             self.assertEqual(pbg.main(["check-code", "deploy override"]), 0)
+        lc.assert_called_once_with(pbg.CONFIG_FILE)   # never the environment's choice
         self.assertEqual(pbg.load_state(self.cfg, now=self.now)["last"], int(self.now) // 30)
 
 
