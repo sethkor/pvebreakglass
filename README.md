@@ -500,16 +500,16 @@ refused) without a second copy of the code check:
 printf '%s\n' "$code" | pvebreakglass check-code "deploy override" && do_the_override
 ```
 
-`check-code` reads the code from stdin (never the command line, which every local user can see) and checks it
-exactly as `sign` does, with the same secret, state and lock: a code works once across `sign` and every
-`check-code`, and one lockout covers them all. It exits 0 and prints nothing when the code is accepted; 2 when the
-code itself is refused (wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret,
-the lock held too long, a broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a lockout are announced as for `sign`, with `WHAT` in the
-text and `root` as `<who>`; an accepted one is only logged (`event=accepted`), since your tool announces what it
-does. `WHAT` is up to 64 letters, digits, spaces and `._:/()-`, starting with a letter and never with 3 digits in
-a row, so a code passed by mistake as `WHAT` is refused and never logged. `check-code` always reads
-`/etc/pvebreakglass/config`, like `sign`: `PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't point
-the check at another secret.
+`check-code` reads the code from stdin (never the command line, which every local user can see) and checks it exactly
+as `sign` does, with the same secret, state and lock: a code works once across `sign` and every `check-code`, and one
+lockout covers them all. It exits 0 and prints nothing when the code is accepted; 2 when the code itself is refused
+(wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret, the lock held too long, a
+broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a
+lockout are announced as for `sign`, with `WHAT` in the text and `root` as `<who>`; an accepted one is only logged
+(`event=accepted`), since your tool announces what it does. `WHAT` is up to 64 letters, digits, spaces and `._:/()-`,
+starting with a letter and never with 3 digits in a row, so a code passed by mistake as `WHAT` is refused and never
+logged. `check-code` always reads `/etc/pvebreakglass/config`, like `sign`: `PVEBREAKGLASS_CONFIG` is ignored, so a
+caller's environment can't point the check at another secret.
 
 ## What install changes on a node
 
