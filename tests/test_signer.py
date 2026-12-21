@@ -1,5 +1,6 @@
 """The code check (TOTP, replay, lockout, state), the client address and the certificate arguments."""
 
+import io
 import ipaddress
 import json
 import os
@@ -144,6 +145,92 @@ class CodeCheckTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 self.check("123456")
             self.assertIn("enrol", str(e.exception.code), repr(bad))
+
+
+class CheckCodeVerbTest(unittest.TestCase):
+    """`check-code WHAT`: the code on stdin, spent under sign's state, lock and lockout."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = config(self.tmp.name)
+        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET + "\n")
+        self.posts, self.lines = [], []
+        self.now = T0
+        for p in (mock.patch.object(pbg.time, "time", side_effect=lambda: self.now),
+                  mock.patch.object(pbg.Run, "post", lambda r, icon, text: self.posts.append((r.who, icon, text))),
+                  mock.patch.object(pbg.Run, "log", lambda r, prio, msg: self.lines.append(msg))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def check(self, code, what="deploy override"):
+        pbg.check_code(self.cfg, [what], io.StringIO(code))
+
+    def test_accepts_once_and_shares_the_replay_state_with_sign(self):
+        self.check(code_at(self.now) + "\n")
+        self.assertEqual(pbg.load_state(self.cfg, now=self.now)["last"], int(self.now) // 30)
+        self.assertEqual(self.lines, ["accepted: deploy override"])
+        self.assertEqual(self.posts, [])
+        r = pbg.Run(self.cfg, "alice@192.0.2.10")   # the same code, now for a certificate
+        with self.assertRaises(SystemExit):
+            r.check_code(code_at(self.now), "root certificate")
+        with self.assertRaises(SystemExit):
+            self.check(code_at(self.now))
+
+    def test_a_code_sign_used_is_refused_and_announced_with_what(self):
+        pbg.Run(self.cfg, "alice@192.0.2.10").check_code(code_at(self.now), "root certificate")
+        with self.assertRaises(SystemExit) as e:
+            self.check(code_at(self.now))
+        self.assertEqual(e.exception.code, pbg.REFUSED)   # a refused code, told apart from other failures (1)
+        self.assertEqual(self.posts[-1][:2], ("root", "⛔"))
+        self.assertIn("deploy override: wrong or reused code (1/5)", self.posts[-1][2])
+
+    def test_one_lockout_covers_sign_too(self):
+        for i in range(5):
+            self.now = T0 + i
+            with self.assertRaises(SystemExit):
+                self.check("000000" if code_at(self.now) != "000000" else "111111")
+        self.assertEqual(self.posts[-1][1], "\U0001F6A8")
+        self.assertIn("every code refused for 15 min", self.posts[-1][2])
+        with self.assertRaises(SystemExit) as e:
+            self.check(code_at(self.now))
+        self.assertEqual(e.exception.code, pbg.REFUSED)
+        with self.assertRaises(SystemExit) as e:
+            pbg.Run(self.cfg, "alice@192.0.2.10").check_code(code_at(self.now), "root certificate")
+        self.assertIn("no codes accepted until", str(e.exception.code))
+
+    def test_bad_input_refused_before_the_code_is_spent(self):
+        c = code_at(self.now)
+        for what, code in (("deploy override", "12345\n"), ("deploy override", "1234567"), ("deploy override", ""),
+                           ("deploy override", c + "\r\n"), ("deploy override", " " + c),
+                           ("-x", code_at(self.now)), ("a\nb", code_at(self.now)), ("x" * 65, code_at(self.now)),
+                           ("", code_at(self.now))):
+            with self.assertRaises(SystemExit) as e:
+                self.check(code, what)
+            self.assertNotEqual(e.exception.code, pbg.REFUSED, (what, code))
+        tty = io.StringIO(c)
+        tty.isatty = lambda: True
+        for stdin in (tty, None):
+            with mock.patch.object(pbg.sys, "stdin", stdin), self.assertRaises(SystemExit) as e:
+                pbg.check_code(self.cfg, ["deploy override"])
+            self.assertIn("stdin", str(e.exception.code))
+        with self.assertRaises(SystemExit):
+            pbg.check_code(self.cfg, [], io.StringIO(code_at(self.now)))
+        with self.assertRaises(SystemExit):
+            pbg.check_code(self.cfg, ["a", "b"], io.StringIO(code_at(self.now)))
+        st = pbg.load_state(self.cfg, now=self.now)
+        self.assertEqual((st["last"], st["fails"], self.posts), (0, [], []))
+        self.assertFalse(any(code_at(self.now) in line for line in self.lines))
+
+    def test_main_runs_it_as_root_only(self):
+        with mock.patch.object(pbg.os, "geteuid", return_value=1000), self.assertRaises(SystemExit) as e:
+            pbg.main(["check-code", "deploy override"])
+        self.assertIn("run it as root", str(e.exception.code))
+        with mock.patch.object(pbg.os, "geteuid", return_value=0), \
+                mock.patch.object(pbg, "load_config", return_value=self.cfg), \
+                mock.patch.object(pbg.sys, "stdin", io.StringIO(code_at(self.now) + "\n")):
+            self.assertEqual(pbg.main(["check-code", "deploy override"]), 0)
+        self.assertEqual(pbg.load_state(self.cfg, now=self.now)["last"], int(self.now) // 30)
 
 
 class StateTest(unittest.TestCase):
