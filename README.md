@@ -351,7 +351,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.3.0
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.4.0
 ```
 
 ## Using the client
@@ -779,6 +779,13 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
+- **0.4.0:** a new node verb, `pvebreakglass check-code WHAT` ([Other actions that need the
+  code](#other-actions-that-need-the-code)), so your own tooling can make another root action need the break-glass
+  code, spent under `sign`'s state, lock and lockout. Upgrade every node to use it (`bin/pvebreakglass`, then
+  `install`, as above); the client is unchanged. Three messages changed wording, in case anything matches them: the
+  lockout refusal now reads "no codes accepted until HH:MM" (was "no certificates until") and its announcement
+  "every code refused for N min" (was "all certificates refused"); a lock wait refusal names "the code lock" (was
+  "the signing lock").
 - **0.3.0:** for running `bg.sh` from a coding agent ([From a coding
   agent](#from-a-coding-agent-claude-code-or-another)). `client/bg.sh` gives each agent session its own state
   directory (`BG_SESSION`, or Claude Code's `CLAUDE_CODE_SESSION_ID`), adds `bg.sh dir` and names leftover state
