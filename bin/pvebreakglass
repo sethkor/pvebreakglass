@@ -16,7 +16,8 @@ login made with one is logged and announced. Runs as root on every node; Python 
                                          sign's rules and state; exit 0 if accepted, 2 if the code is refused,
                                          1 for any other failure
 
-Settings: /etc/pvebreakglass/config (KEY=VALUE; PVEBREAKGLASS_CONFIG names another file). See the README.
+Settings: /etc/pvebreakglass/config (KEY=VALUE; PVEBREAKGLASS_CONFIG names another file, but not for sign or
+check-code). See the README.
 """
 
 import base64
