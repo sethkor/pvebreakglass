@@ -19,7 +19,7 @@ work to one code, one login per node and as few commands as possible.
 1. **Can something else do it?** Use the Proxmox VE API or other read-only tools for anything they cover. Root is
    for what they can't do.
 2. **The user agrees to the change**, then gives you a 6-digit code. Never guess, reuse or retry a code: a used or
-   wrong code is refused and announced, and too many wrong codes lock signing out for a while.
+   wrong code is refused and announced, and too many wrong codes lock out every use of a code for a while.
 3. **Stage everything before asking for the code.** A node accepts a code only in its own 30-second step and the
    one either side, so it's good for at most about a minute after the user's app shows it. Write and check scripts,
    payloads and config first, and have the exact `bg.sh run` commands ready; then ask, and run `bg.sh sign` as the

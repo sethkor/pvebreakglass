@@ -471,7 +471,7 @@ reads `/etc/pvebreakglass/config`, so nothing a client sends can change it.
 | `TOTP_ISSUER` | `pvebreakglass` | The name your authenticator app shows for the entry |
 | `PRIV_DIR` | `/etc/pve/priv/pvebreakglass` | The CA, the authenticator secret and the shared code state. Keep it under `/etc/pve/priv`: root-only and shared by every node |
 | `STATE_DIR` | `/var/lib/pvebreakglass` | This node's own copy of the code state (what counts when there's no quorum) |
-| `LOCK_FILE` | `/run/pvebreakglass/sign.lock` | Serialises code checks on this node. Its directory must be root's own, mode 700 (made if missing), so no other user can open it. A `sign` waits at most 20 s for it, then refuses without using the code |
+| `LOCK_FILE` | `/run/pvebreakglass/sign.lock` | Serialises code checks on this node. Its directory must be root's own, mode 700 (made if missing), so no other user can open it. A `sign` or `check-code` waits at most 20 s for it, then refuses without using the code |
 | `SSHD_DIR` | `/etc/ssh` | **Tests only:** where `install` writes sshd's files. Leave it on a real node |
 | `UNIT_DIR` | `/etc/systemd/system` | **Tests only:** where `install` writes the watcher's unit. Leave it on a real node |
 
@@ -485,10 +485,31 @@ pvebreakglass enrol                      # a new authenticator secret, as root i
 pvebreakglass status                     # what's set up here, and the code state: last use, wrong codes, lockout
 pvebreakglass watch-root                 # the login watcher (its systemd unit runs it)
 pvebreakglass sign [--as NAME|--relay]   # only as a forced command
+pvebreakglass check-code WHAT            # spend a code on another action of yours (below)
 pvebreakglass --help
 ```
 
 All but `sign` and `--help` must run as root.
+
+### Other actions that need the code
+
+Your own tooling can make another root action need the break-glass code (say, accepting a change your deploy
+refused) without a second copy of the code check:
+
+```sh
+printf '%s\n' "$code" | pvebreakglass check-code "deploy override" && do_the_override
+```
+
+`check-code` reads the code from stdin (never the command line, which every local user can see) and checks it exactly
+as `sign` does, with the same secret, state and lock: a code works once across `sign` and every `check-code`, and one
+lockout covers them all. It exits 0 and prints nothing when the code is accepted; 2 when the code itself is refused
+(wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret, the lock held too long, a
+broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a
+lockout are announced as for `sign`, with `WHAT` in the text and `root` as `<who>`; an accepted one is only logged
+(`event=accepted`), since your tool announces what it does. `WHAT` is up to 64 letters, digits, spaces and `_()-` (no
+`.`, `:` or `/`, so it can't be a link), starting with a letter and never with 3 digits in a row, so a code passed by
+mistake as `WHAT` is refused and never logged. `check-code` always reads `/etc/pvebreakglass/config`, like `sign`:
+`PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't point the check at another secret.
 
 ## What install changes on a node
 
@@ -548,10 +569,11 @@ Then, once for the cluster: delete the `pvebreakglass sign` lines from root's `a
 ## Notifications and audit
 
 Each announcement reads `<icon> pvebreakglass (<node>): <who>: <what>`, where `<who>` is `<name>@<address>` for a
-request, `sshd` for a login and `enrol` for an enrolment. Announced:
+request, `root` for `check-code`, `sshd` for a login and `enrol` for an enrolment. Announced:
 
 - a root certificate issued: valid until, the address it's tied to, its serial
-- a wrong or reused code, with the count (`2/5`), and the lockout when the count reaches `MAX_FAILS`
+- a wrong or reused code, with the count (`2/5`), and the lockout when the count reaches `MAX_FAILS`, for `sign`
+  and `check-code` alike
 - every login made with a certificate (by the watcher)
 - an authenticator enrolled or replaced
 - a signing failure
@@ -565,8 +587,8 @@ formatting.
 
 Where to look on a node:
 
-- `journalctl -t pvebreakglass`: one line per event (`event=run`, `refused`, `notify`, with `from=` and `by=`),
-  every all-digit word masked, so a code never reaches the journal, even mistyped or typed with a space.
+- `journalctl -t pvebreakglass`: one line per event (`event=run`, `refused`, `notify`, `accepted`, with `from=` and
+  `by=`), every all-digit word masked, so a code never reaches the journal, even mistyped or typed with a space.
 - sshd's own line for each login with a certificate, with its key ID `pvebreakglass:<name>@<address>:<serial>`
   (the serial is the Unix time it was issued). Logged by root, anchored and for `root` only, so a crafted user
   name doesn't match; the line ends with the signing CA's fingerprint, which should be the one
@@ -647,28 +669,31 @@ rotating the CA, and removing `/etc/pve/priv/pvebreakglass` all write to `/etc/p
    cleared then `permit-pty` only (no port, agent or X11 forwarding, no `~/.ssh/rc`), `source-address=<client>/32`
    (`/128` for IPv6), key ID `pvebreakglass:<name>@<address>:<serial>`.
 
+`check-code` runs step 1 for the code alone (6 digits, on stdin), then steps 3 and 4; it has no address of its
+own to check, so whatever calls it decides who may ask.
+
 ### Threat model
 
 | Who has | Can | Can't, because |
 |---|---|---|
-| A code only | Nothing alone | Needs a client key in root's `authorized_keys` (with `from=`) and an address in `CLIENT_NETS`; a code works once, within about 90 seconds |
+| A code only | Nothing alone, unless a tool of yours gates an action with `check-code` and takes codes from them: then that action, once. Whoever can reach such a tool can also send wrong codes to it and lock out `sign` (break-glass itself) for the whole `FAIL_WINDOW`, renewably, each announced, or spend a code first so yours is refused as reused: expose a `check-code` caller only to those you'd give a client key | Needs a client key in root's `authorized_keys` (with `from=`) and an address in `CLIENT_NETS`; a code works once, within about 90 seconds |
 | A client key, no code | Lock everyone out by sending wrong codes (`MAX_FAILS` in `FAIL_WINDOW`, renewable: one more wrong code each time the oldest leaves the window); every counted wrong code is announced | Get a certificate without a code |
 | A certificate and its key | Root on **every** node that trusts the CA until it expires: full root (it limits when and from where, not what); each login announced | Use it from any other address (`source-address`), forward ports or an agent, extend or re-sign it. No revocation short of rotating the CA |
 | A relay, if you use one | Ask for a certificate with a code it intercepts, for its own key, from any `CLIENT_NETS` address it names (the node trusts its `by=`); use the per-node gap in [Limits](#limits); lock everyone out | Mint anything without a code: it holds no CA key and no secret, and every certificate is still announced |
 | Your authenticator | Generate codes | Use them without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, no code), which kills the old secret at once |
 | The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor (Proxmox VE's TFA) and keep it off untrusted networks |
 | Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated **and** the authenticator re-enrolled; wipe a departed node's disks |
-| A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the signing lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
+| A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the code lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
 | Anyone who can reach a node's SSH port | Try logins, which sshd logs | Post a false "login" announcement with a crafted user name (the watcher matches whole lines from their start); log in, or hide a real login |
 
 ### Limits
 
 How the code on main behaves today:
 
-- **The lock is per node.** Two simultaneous requests to different nodes can both accept one code, and without
-  quorum a code works once **per node** and the lockout counts per node. `bg.sh` asks one node only, so this matters
-  only to someone who holds a client key (or a relay) and intercepts a code. A cluster-wide lock would cost
-  availability exactly when break-glass is needed.
+- **The lock is per node.** Two simultaneous requests to different nodes (`sign` or `check-code`) can both accept one
+  code, and without quorum a code works once **per node** and the lockout counts per node. `bg.sh` asks one node only,
+  so this matters only to someone who holds a client key (or a relay) and intercepts a code. A cluster-wide lock would
+  cost availability exactly when break-glass is needed.
 - **Full root.** A certificate limits when and from where, not what.
 - **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
 - **Announcements can fail** without blocking anything; if one is missing, check the journal.
@@ -677,12 +702,12 @@ How the code on main behaves today:
   (`Accepted publickey for root from ...`, matched from its start, so a crafted user name that sshd logs as
   "Invalid user ..." doesn't count). Every such login is announced; if its CA (the fingerprint at the line's end)
   isn't the one this node's sshd trusts, or that can't be read, the announcement says so. A real login can't be hidden.
-- **A stuck signing lock refuses, it doesn't hang.** The lock file (`LOCK_FILE`) sits in a directory only root can use
+- **A stuck code lock refuses, it doesn't hang.** The lock file (`LOCK_FILE`) sits in a directory only root can use
   (`/run/pvebreakglass`, mode 700), so no other user can open it, and it is never replaced, so every request locks the
-  same file. A `sign` waits at most 20 seconds for it, then refuses without using the code: try another node
-  (`BG_NODES="node2 node3" bg.sh sign <code>`) and find the holder with `fuser -v /run/pvebreakglass/sign.lock`.
-  Versions before this one used `/run/pvebreakglass-sign.lock`; it's unused now and goes at the next
-  reboot.
+  same file. A `sign` or `check-code` waits at most 20 seconds for it, then refuses without using the code: try
+  another node (`BG_NODES="node2 node3" bg.sh sign <code>`) and find the holder with `fuser -v
+  /run/pvebreakglass/sign.lock`. Versions before this one used `/run/pvebreakglass-sign.lock`; it's unused now and
+  goes at the next reboot.
 - **The client trusts the user it runs as.** Anything running as you can use a live certificate's key or socket. On
   a shared machine, another user can also create the default `BG_DIR` under a shared `/tmp` first, and `sign` then
   refuses it; set `BG_DIR` to a directory of your own.
@@ -694,7 +719,7 @@ How the code on main behaves today:
 used: wait for the next code. If every code fails, check the node's clock (`timedatectl`) and your phone's. Each wrong
 code counts towards the lockout.
 
-**"5 wrong codes in 15 min: no certificates until 14:20".** Locked out. Wait until the time shown (attempts during a
+**"5 wrong codes in 15 min: no codes accepted until 14:20".** Locked out. Wait until the time shown (attempts during a
 lockout aren't counted, but one wrong code just after it ends starts it again), or re-enrol from a node's web
 Shell, which clears the count. `pvebreakglass status` shows the state.
 

@@ -8,7 +8,8 @@ CLIENT_NETS=192.0.2.0/24, 2001:db8::/48
 # How long a certificate lasts, in minutes (it also starts 5 minutes back, for clock skew).
 #CERT_MINUTES=60
 
-# Lockout: this many wrong codes within this many seconds refuse every certificate until the oldest leaves the window.
+# Lockout: this many wrong codes within this many seconds refuse every code
+# (sign and check-code alike) until the oldest leaves the window.
 #MAX_FAILS=5
 #FAIL_WINDOW=900
 

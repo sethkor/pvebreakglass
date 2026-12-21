@@ -12,8 +12,12 @@ login made with one is logged and announced. Runs as root on every node; Python 
   pvebreakglass watch-root               follow sshd's journal, announce every certificate login (the unit)
   pvebreakglass sign [--as NAME|--relay] only as an SSH forced command (root's authorized_keys): the client sends
                                          `ping` or `sign <code> ssh-ed25519 <base64 key>` and gets the certificate
+  pvebreakglass check-code WHAT          as root: spend a code (read from stdin) on another action, WHAT, under
+                                         sign's rules and state; exit 0 if accepted, 2 if the code is refused,
+                                         1 for any other failure
 
-Settings: /etc/pvebreakglass/config (KEY=VALUE; PVEBREAKGLASS_CONFIG names another file). See the README.
+Settings: /etc/pvebreakglass/config (KEY=VALUE; PVEBREAKGLASS_CONFIG names another file, but not for sign or
+check-code). See the README.
 """
 
 import base64
@@ -47,11 +51,17 @@ PRINCIPAL = "root"
 # Input shapes end in \Z, not $: in Python $ also matches just before a trailing newline, which would carry into the
 # certificate's key ID and the announcements.
 STEP = 30                                               # TOTP: RFC 6238, SHA-1, 6 digits, 30 s steps
-LOCK_WAIT = 20                                          # seconds a sign waits for the signing lock
+LOCK_WAIT = 20                                          # seconds a code check waits for the lock
+REFUSED = 2                                             # check-code's exit status for a code refused (wrong,
+                                                        # reused, locked out); 1 is any other failure
 CODE = re.compile(r"^[0-9]{6}\Z")
 DIGITS = re.compile(r"^[0-9]+\Z")
 ED25519 = re.compile(r"^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")   # the base64 of an ed25519 public key
 CA_PUB = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}\Z")
+WHAT = re.compile(r"^[A-Za-z][A-Za-z0-9 _()-]{0,63}\Z")   # check-code's action, as announced and logged (no
+                                                        # . : / so it can't be a link or a domain chat apps link):
+DIGIT_RUN = re.compile(r"[0-9]{3}")                       # never 3 digits in a row, so a code given by mistake as
+                                                          # WHAT (or half of "123 456") can't reach the journal
 NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")          # who asked: --as NAME, or the name part of a relay's by=
 WHO = re.compile(r"^([a-z][a-z0-9_-]{0,31})@([0-9A-Fa-f.:]{2,45})\Z")
 
@@ -288,9 +298,14 @@ class Run:
         except Exception:   # noqa: BLE001, S110 - logging must never stop a refusal or a certificate
             pass
 
-    def refuse(self, msg):
+    code_refused = 1   # the exit status when the code itself is refused: check-code sets REFUSED
+
+    def refuse(self, msg, status=1):
         self.log(syslog.LOG_WARNING, f"refused: {msg}")
-        sys.exit(f"pvebreakglass: {msg}")
+        if status == 1:
+            sys.exit(f"pvebreakglass: {msg}")
+        print(f"pvebreakglass: {msg}", file=sys.stderr)
+        sys.exit(status)
 
     def post(self, icon, text):
         """Log, then announce through the webhook and/or the command. Detective, not a gate: a failure is logged
@@ -343,10 +358,10 @@ class Run:
 
     @contextlib.contextmanager
     def sign_lock(self):
-        """The signing lock, in a directory that is root's own, mode 700 (made here if missing), so no other user can
-        open the lock file at all, whatever its own mode: nothing is ever replaced or unlinked, so every request
-        locks the same file. A bounded wait: a stuck holder refuses this request (its code not spent) rather than
-        hang it."""
+        """The code lock (sign's and check-code's), in a directory that is root's own, mode 700 (made here if
+        missing), so no other user can open the lock file at all, whatever its own mode: nothing is ever replaced or
+        unlinked, so every request locks the same file. A bounded wait: a stuck holder refuses this request (its code
+        not spent) rather than hang it."""
         path = self.cfg.lock_file
         d = os.path.dirname(path) or "."
         with contextlib.suppress(FileExistsError):
@@ -364,8 +379,8 @@ class Run:
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
-                        self.refuse(f"another request has held the signing lock for over {LOCK_WAIT} s (fuser -v "
-                                    f"{path}): try another node; this code wasn't used")
+                        self.refuse(f"another request has held the code lock for over {LOCK_WAIT} s (fuser -v "
+                                    f"{path}): this code wasn't used; try again, or another node")
                     time.sleep(0.2)
             yield fd
         finally:
@@ -380,18 +395,19 @@ class Run:
         with self.sign_lock():
             st = load_state(cfg)
             if len(st["fails"]) >= cfg.max_fails:
-                self.refuse(f"{cfg.max_fails} wrong codes in {cfg.fail_window // 60} min: no certificates until "
-                            f"{time.strftime('%H:%M', time.localtime(min(st['fails']) + cfg.fail_window))}")
+                self.refuse(f"{cfg.max_fails} wrong codes in {cfg.fail_window // 60} min: no codes accepted until "
+                            f"{time.strftime('%H:%M', time.localtime(min(st['fails']) + cfg.fail_window))}",
+                            self.code_refused)
             c = code_counter(secret, code, st["last"])
             if c is None:
                 st["fails"].append(time.time())
                 self.save_state(st)
                 if len(st["fails"]) >= cfg.max_fails:
                     self.post("\U0001F6A8", f"{what}: wrong code ({cfg.max_fails} in {cfg.fail_window // 60} min): "
-                                            f"all certificates refused for {cfg.fail_window // 60} min")
+                                            f"every code refused for {cfg.fail_window // 60} min")
                 else:
                     self.post("⛔", f"{what}: wrong or reused code ({len(st['fails'])}/{cfg.max_fails})")
-                self.refuse("wrong or already used code")
+                self.refuse("wrong or already used code", self.code_refused)
             st["last"], st["fails"] = c, []   # "since" carried over
             self.save_state(st)
 
@@ -507,6 +523,27 @@ def serve(opts, env=None):
         sign(r, args[1:])
     else:
         r.refuse("commands: ping, sign <6-digit code> ssh-ed25519 <base64 key>")
+
+
+def check_code(cfg, rest, stdin=None):
+    """`pvebreakglass check-code WHAT`: one code, read from stdin (never argv, which every local user can read), spent
+    on an action of the caller's under sign's rules: the same secret, replay state, wrong-code count, lockout and lock,
+    so a code works once across sign and every check-code, and one lockout covers them all. The caller does the
+    action and announces it; a wrong code and a lockout are announced here, with WHAT in the text."""
+    r = Run(cfg, "root", "local")
+    if len(rest) != 1 or not WHAT.match(rest[0]) or DIGIT_RUN.search(rest[0]):   # never echoes a bad WHAT
+        r.refuse("usage: check-code WHAT, with the code on stdin (WHAT: up to 64 letters, digits, spaces and _()-, "
+                 "starting with a letter, never 3 digits in a row)")
+    what = rest[0]
+    stdin = stdin or sys.stdin
+    if stdin is None or stdin.isatty():
+        r.refuse(f"{what}: give the code on stdin, not a terminal (printf '%s\\n' CODE | pvebreakglass check-code ...)")
+    code = stdin.readline(16).rstrip("\n")
+    if not CODE.match(code):
+        r.refuse(f"{what}: the code is 6 digits, on stdin")
+    r.code_refused = REFUSED
+    r.check_code(code, what)
+    r.log(syslog.LOG_NOTICE, f"accepted: {what}")
 
 
 # --- enrol, watch-root, status ---------------------------------------------------------------------------------------
@@ -815,7 +852,8 @@ def install(cfg, opts):
     print(f"{os.uname().nodename}: {done}; CA {fp[1] if len(fp) > 1 else '?'}; {UNIT} running")
 
 
-USAGE = "usage: pvebreakglass enrol | install [--create-ca] | status | watch-root | sign [--as NAME | --relay]"
+USAGE = ("usage: pvebreakglass enrol | install [--create-ca] | status | watch-root | sign [--as NAME | --relay] | "
+         "check-code WHAT")
 
 
 def main(argv):
@@ -826,18 +864,21 @@ def main(argv):
     if cmd in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0
-    if cmd not in ("enrol", "enroll", "install", "status", "watch-root") or (rest and cmd != "install"):
+    if cmd not in ("enrol", "enroll", "install", "status", "watch-root", "check-code") or (
+            rest and cmd not in ("install", "check-code")):
         sys.exit(USAGE)
     if os.geteuid() != 0:
         sys.exit(f"pvebreakglass {cmd}: run it as root")
-    try:
-        cfg = load_config()
+    try:   # check-code gates another root action: like sign, never on a config the environment chose
+        cfg = load_config(CONFIG_FILE if cmd == "check-code" else None)
         if cmd in ("enrol", "enroll"):
             enrol(cfg)
         elif cmd == "watch-root":
             watch_root(cfg)
         elif cmd == "status":
             status(cfg)
+        elif cmd == "check-code":
+            check_code(cfg, rest)
         else:
             install(cfg, rest)
     except (ConfigError, SetupError) as e:
