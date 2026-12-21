@@ -356,10 +356,10 @@ class Run:
 
     @contextlib.contextmanager
     def sign_lock(self):
-        """The code lock (sign's and check-code's), in a directory that is root's own, mode 700 (made here if missing), so no other user can
-        open the lock file at all, whatever its own mode: nothing is ever replaced or unlinked, so every request
-        locks the same file. A bounded wait: a stuck holder refuses this request (its code not spent) rather than
-        hang it."""
+        """The code lock (sign's and check-code's), in a directory that is root's own, mode 700 (made here if
+        missing), so no other user can open the lock file at all, whatever its own mode: nothing is ever replaced or
+        unlinked, so every request locks the same file. A bounded wait: a stuck holder refuses this request (its code
+        not spent) rather than hang it."""
         path = self.cfg.lock_file
         d = os.path.dirname(path) or "."
         with contextlib.suppress(FileExistsError):
