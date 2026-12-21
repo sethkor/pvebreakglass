@@ -662,18 +662,18 @@ rotating the CA, and removing `/etc/pve/priv/pvebreakglass` all write to `/etc/p
 4. **Code**, under a lock: it must match the current 30-second step or the one either side, **and** be later than
    the last code used. So a code works once, and an older one never works after it. A wrong code is recorded and
    announced; a right one clears the wrong-code list.
-`check-code` runs step 1 for the code alone (6 digits, on stdin), then steps 3 and 4; it has no address of its
-own to check, so whatever calls it decides who may ask.
-
 5. **Certificate:** `ssh-keygen -s` with principal `root`, valid from 5 minutes ago to `CERT_MINUTES` ahead, options
    cleared then `permit-pty` only (no port, agent or X11 forwarding, no `~/.ssh/rc`), `source-address=<client>/32`
    (`/128` for IPv6), key ID `pvebreakglass:<name>@<address>:<serial>`.
+
+`check-code` runs step 1 for the code alone (6 digits, on stdin), then steps 3 and 4; it has no address of its
+own to check, so whatever calls it decides who may ask.
 
 ### Threat model
 
 | Who has | Can | Can't, because |
 |---|---|---|
-| A code only | Nothing alone, unless a tool of yours gates an action with `check-code` and takes codes from them: then that action, once | Needs a client key in root's `authorized_keys` (with `from=`) and an address in `CLIENT_NETS`; a code works once, within about 90 seconds |
+| A code only | Nothing alone, unless a tool of yours gates an action with `check-code` and takes codes from them: then that action, once. Whoever can reach such a tool can also send wrong codes to it and lock out `sign` (break-glass itself) for the whole `FAIL_WINDOW`, renewably, each announced, or spend a code first so yours is refused as reused: expose a `check-code` caller only to those you'd give a client key | Needs a client key in root's `authorized_keys` (with `from=`) and an address in `CLIENT_NETS`; a code works once, within about 90 seconds |
 | A client key, no code | Lock everyone out by sending wrong codes (`MAX_FAILS` in `FAIL_WINDOW`, renewable: one more wrong code each time the oldest leaves the window); every counted wrong code is announced | Get a certificate without a code |
 | A certificate and its key | Root on **every** node that trusts the CA until it expires: full root (it limits when and from where, not what); each login announced | Use it from any other address (`source-address`), forward ports or an agent, extend or re-sign it. No revocation short of rotating the CA |
 | A relay, if you use one | Ask for a certificate with a code it intercepts, for its own key, from any `CLIENT_NETS` address it names (the node trusts its `by=`); use the per-node gap in [Limits](#limits); lock everyone out | Mint anything without a code: it holds no CA key and no secret, and every certificate is still announced |
