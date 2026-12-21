@@ -782,7 +782,7 @@ first.
 - **0.4.0:** a new node verb, `pvebreakglass check-code WHAT` ([Other actions that need the
   code](#other-actions-that-need-the-code)), so your own tooling can make another root action need the break-glass
   code, spent under `sign`'s state, lock and lockout. Upgrade every node to use it (`bin/pvebreakglass`, then
-  `install`, as above); the client is unchanged. Two messages changed wording, in case anything matches them: the
+  `install`, as above); the client is unchanged. Three messages changed wording, in case anything matches them: the
   lockout refusal now reads "no codes accepted until HH:MM" (was "no certificates until") and its announcement
   "every code refused for N min" (was "all certificates refused"); a lock wait refusal names "the code lock" (was
   "the signing lock").
