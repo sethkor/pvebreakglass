@@ -1,0 +1,18 @@
+{
+  "description": "Break-glass root for Proxmox VE nodes: a 6-digit code from your authenticator gets a one-hour root SSH certificate, bound to your address, every use logged and announced",
+  "homepage": "https://github.com/sethkor/pvebreakglass/releases/latest",
+  "topics": [
+    "break-glass",
+    "homelab",
+    "mfa",
+    "otp",
+    "proxmox",
+    "proxmox-ve",
+    "pve",
+    "root",
+    "security",
+    "ssh",
+    "ssh-certificates",
+    "totp"
+  ]
+}
