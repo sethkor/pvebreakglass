@@ -42,6 +42,10 @@ verify (showing `git verify-tag`'s own reason), a tag of a tag, and any tag push
 
 ## Releasing (maintainers)
 
+Versions follow [semver](https://semver.org/): in 0.x a minor version may break something and a patch version never
+does; from 1.0 only a major version does. The version number is the breaking-change signal, so there is no separate
+notice in the release notes. What a user has to do about a breaking change goes in the README's "Upgrading".
+
 Releases come only from `main`, and only the repository owner makes one: a signed version tag on `main`'s head,
 then **Actions → Release → Run workflow** on `main` with that version. `.github/workflows/release.yml` does the
 rest. A tag push on its own releases nothing.
