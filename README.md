@@ -479,7 +479,7 @@ reads `/etc/pvebreakglass/config`, so nothing a client sends can change it.
 | `KEY_ID_PREFIX` | `pvebreakglass` | The start of each certificate's key ID; the login watcher matches it. Letters, digits, `.`, `_`, `-` |
 | `TOTP_ISSUER` | `pvebreakglass` | The name your authenticator app shows for the entry |
 | `PRIV_DIR` | `/etc/pve/priv/pvebreakglass` | The CA, the authenticator secret and the shared code state. Keep it under `/etc/pve/priv`: root-only and shared by every node |
-| `STATE_DIR` | `/var/lib/pvebreakglass` | This node's own copy of the code state (what counts when there's no quorum) |
+| `STATE_DIR` | `/var/lib/pvebreakglass` | This node's own copy of the code state (what counts when there's no quorum), and the login watcher's place in the journal. If it can't be written, this node refuses every code |
 | `LOCK_FILE` | `/run/pvebreakglass/sign.lock` | Serialises code checks on this node. Its directory must be root's own, mode 700 (made if missing), so no other user can open it. A `sign` or `check-code` waits at most 20 s for it, then refuses without using the code |
 | `SSHD_DIR` | `/etc/ssh` | **Tests only:** where `install` writes sshd's files. Leave it on a real node |
 | `UNIT_DIR` | `/etc/systemd/system` | **Tests only:** where `install` writes the watcher's unit. Leave it on a real node |
@@ -513,12 +513,13 @@ printf '%s\n' "$code" | pvebreakglass check-code "deploy override" && do_the_ove
 as `sign` does, with the same secret, state and lock: a code works once across `sign` and every `check-code`, and one
 lockout covers them all. It exits 0 and prints nothing when the code is accepted; 2 when the code itself is refused
 (wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret, the lock held too long, a
-broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a
-lockout are announced as for `sign`, with `WHAT` in the text and `root` as `<who>`; an accepted one is only logged
-(`event=accepted`), since your tool announces what it does. `WHAT` is up to 64 letters, digits, spaces and `_()-` (no
-`.`, `:` or `/`, so it can't be a link), starting with a letter and never with 3 digits in a row, so a code passed by
-mistake as `WHAT` is refused and never logged. `check-code` always reads `/etc/pvebreakglass/config`, like `sign`:
-`PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't point the check at another secret.
+node that can't save its code state, whatever the code, a broken config), each with the reason on stderr. It refuses
+to read the code from a terminal. A wrong code and a lockout are announced as for `sign`, with `WHAT` in the text and
+`root` as `<who>`; an accepted one is only logged (`event=accepted`), since your tool announces what it does. `WHAT`
+is up to 64 letters, digits, spaces and `_()-` (no `.`, `:` or `/`, so it can't be a link), starting with a letter and
+never with 3 digits in a row, so a code passed by mistake as `WHAT` is refused and never logged. `check-code` always
+reads `/etc/pvebreakglass/config`, like `sign`: `PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't
+point the check at another secret.
 
 ## What install changes on a node
 
@@ -531,7 +532,7 @@ mistake as `WHAT` is refused and never logged. `check-code` always reads `/etc/p
 | `/etc/ssh/sshd_config.d/pvebreakglass-ca.conf` | `TrustedUserCAKeys /etc/ssh/pvebreakglass-ca.pub`: sshd accepts this CA's certificates |
 | `/etc/ssh/sshd_config.d/00-pvebreakglass-key-only.conf` | With `ROOT_KEY_ONLY=1` only: `PermitRootLogin prohibit-password`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no` |
 | `/etc/systemd/system/pvebreakglass-watch-root.service` | The login watcher, enabled and (re)started |
-| `/var/lib/pvebreakglass/` | This node's code state (mode 700) |
+| `/var/lib/pvebreakglass/` | This node's code state and the login watcher's place in the journal (mode 700) |
 
 `enrol` later adds `/etc/pve/priv/pvebreakglass/totp` (the secret) and `totp-state`, and each node writes its own
 `/var/lib/pvebreakglass/totp-state` as codes are checked there.
@@ -583,21 +584,25 @@ request, `root` for `check-code`, `sshd` for a login and `enrol` for an enrolmen
 - a root certificate issued: valid until, the address it's tied to, its serial
 - a wrong or reused code, with the count (`2/5`), and the lockout when the count reaches `MAX_FAILS`, for `sign`
   and `check-code` alike
-- every login made with a certificate (by the watcher)
+- every login made with a certificate (by the watcher), one made while the watcher was stopped or restarting included:
+  it's announced when the watcher is back, with its time
 - an authenticator enrolled or replaced
-- a signing failure
+- a signing failure, and a correct code refused because the node can't save its code state
+- the login watcher losing its place in the journal, so that it may have missed logins
 
-Not announced, only logged: refusals before a code is checked (bad input, an address outside `CLIENT_NETS`, no CA
-or secret) and every request refused during a lockout (those don't count as wrong codes either).
+Not announced, only logged: refusals before a code is checked (bad input, an address outside `CLIENT_NETS`, for `ping`
+too, no CA or secret) and every request refused during a lockout (those don't count as wrong codes either).
 
-Announcements are **detective, not a gate**: if the webhook or command fails, that's logged and the certificate is
-still issued. In webhook posts, `<`, `>`, `&` and backticks are escaped, so text a caller chose can't add mentions or
-formatting.
+Announcements are **detective, not a gate**: if the webhook or command fails, in any way, that's logged and the
+certificate is still issued. The certificate is handed over only after the announcement was tried, so a client can't
+take one and hang up before it. A failed announcement isn't sent again. In webhook posts, `<`, `>`, `&` and backticks
+are escaped, so text a caller chose can't add mentions or formatting.
 
 Where to look on a node:
 
 - `journalctl -t pvebreakglass`: one line per event (`event=run`, `refused`, `notify`, `accepted`, with `from=` and
-  `by=`), every all-digit word masked, so a code never reaches the journal, even mistyped or typed with a space.
+  `by=`). In what a client sent, every run of digits is masked but in `ssh-ed25519` and a well-formed public key, so a
+  code never reaches the journal, even mistyped, quoted or typed with a space.
 - sshd's own line for each login with a certificate, with its key ID `pvebreakglass:<name>@<address>:<serial>`
   (the serial is the Unix time it was issued). Logged by root, anchored and for `root` only, so a crafted user
   name doesn't match; the line ends with the signing CA's fingerprint, which should be the one
@@ -669,13 +674,16 @@ rotating the CA, and removing `/etc/pve/priv/pvebreakglass` all write to `/etc/p
 ### What is checked, in order
 
 1. **Shape:** a 6-digit code and an `ssh-ed25519` public key, nothing else.
-2. **Address:** the client's address (the SSH connection's, or a relay's `by=`) must be inside `CLIENT_NETS`.
+2. **Address:** the client's address (the SSH connection's, or a relay's `by=`) must be inside `CLIENT_NETS`. `ping`
+   checks this too, so a client finds out before it spends a code.
 3. **Lockout:** with `MAX_FAILS` wrong codes in the last `FAIL_WINDOW` seconds, everything is refused, a correct
    code too, without being counted or announced. The lockout ends when the oldest of those wrong codes leaves the
    window; one more wrong code after that locks it again.
 4. **Code**, under a lock: it must match the current 30-second step or the one either side, **and** be later than
    the last code used. So a code works once, and an older one never works after it. A wrong code is recorded and
-   announced; a right one clears the wrong-code list.
+   announced; a right one clears the wrong-code list on every node (without quorum, only on the node that took it, and
+   not a newer wrong code that only another node knew of). Both are recorded under the lock and before any announcement,
+   which is sent once the lock is released. A node that can't record them refuses a right code too.
 5. **Certificate:** `ssh-keygen -s` with principal `root`, valid from 5 minutes ago to `CERT_MINUTES` ahead, options
    cleared then `permit-pty` only (no port, agent or X11 forwarding, no `~/.ssh/rc`), `source-address=<client>/32`
    (`/128` for IPv6), key ID `pvebreakglass:<name>@<address>:<serial>`.
@@ -712,7 +720,11 @@ How the code on main behaves today:
   `_COMM` `sshd` or `sshd-session`), and announces one only when the whole line is a certificate login for root
   (`Accepted publickey for root from ...`, matched from its start, so a crafted user name that sshd logs as
   "Invalid user ..." doesn't count). Every such login is announced; if its CA (the fingerprint at the line's end)
-  isn't the one this node's sshd trusts, or that can't be read, the announcement says so. A real login can't be hidden.
+  isn't the one this node's sshd trusts, or that can't be read, the announcement says so. The watcher keeps its place
+  in the journal, so after a stop, a crash or a reboot it announces the logins it missed, late and with their time.
+  It can't announce a login that has gone from the journal by then (rotated out, or a journal kept only in memory and a
+  reboot), and if it's killed while announcing one it announces that one twice. If its saved place can't be used, it
+  starts from now and announces that.
 - **A stuck code lock refuses, it doesn't hang.** The lock file (`LOCK_FILE`) sits in a directory only root can use
   (`/run/pvebreakglass`, mode 700), so no other user can open it, and it is never replaced, so every request locks the
   same file. A `sign` or `check-code` waits at most 20 seconds for it, then refuses without using the code: try
@@ -736,10 +748,16 @@ Shell, which clears the count. `pvebreakglass status` shows the state.
 
 **"no node answered ... the code isn't spent".** `bg.sh sign` couldn't run `ping` on any node with the signing key.
 Try `ssh -o IdentitiesOnly=yes -i <key> root@node1.example.org ping` yourself: an unknown host key, a wrong
-key, a `from=` that doesn't match your address, or a node that's down all show up there.
+key, a `from=` or `CLIENT_NETS` that doesn't match your address, or a node that's down all show up there.
 
 **"203.0.113.7 is outside 192.0.2.0/24".** The node saw your connection come from an address not in `CLIENT_NETS`
-(NAT or a VPN can change it). Fix `CLIENT_NETS` on every node, or connect from an allowed network.
+(NAT or a VPN can change it). Fix `CLIENT_NETS` on every node, or connect from an allowed network. `ping` is refused
+with this too, so `bg.sh sign` stops before it spends a code.
+
+**"this node can't save its code state in ...".** `STATE_DIR` is full, read-only or not a directory. The node refuses
+every code until it's fixed, since it couldn't tell a used one, and gives a right and a wrong one the same answer, so
+nobody can use it to find the right one (the announcement says which it was); sign on another node with a new code
+(`BG_NODES="node2 node3" bg.sh sign <code>`).
 
 **The certificate is refused at login** (`Permission denied (publickey)`):
 
