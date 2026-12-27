@@ -383,11 +383,11 @@ class Run:
         return secret
 
     @contextlib.contextmanager
-    def sign_lock(self):
+    def sign_lock(self, unused="this code wasn't used; try again, or another node"):
         """The code lock (sign's and check-code's), in a directory that is root's own, mode 700 (made here if
         missing), so no other user can open the lock file at all, whatever its own mode: nothing is ever replaced or
         unlinked, so every request locks the same file. A bounded wait: a stuck holder refuses this request (its code
-        not spent) rather than hang it."""
+        not spent) rather than hang it. `unused` ends what a refusal says."""
         path = self.cfg.lock_file
         d = os.path.dirname(path) or "."
         try:
@@ -395,14 +395,14 @@ class Run:
                 os.mkdir(d, 0o700)
             st = os.lstat(d)
         except OSError as e:
-            self.refuse(f"can't make {d}, LOCK_FILE's directory ({e.strerror}): this code wasn't used")
+            self.refuse(f"can't make {d}, LOCK_FILE's directory ({e.strerror}): {unused}")
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
             self.refuse(f"{d} (LOCK_FILE's directory) must be a directory of root's own, mode 700, not a link: "
-                        "this code wasn't used")
+                        f"{unused}")
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         except OSError as e:
-            self.refuse(f"can't open the code lock {path} ({e.strerror}): this code wasn't used")
+            self.refuse(f"can't open the code lock {path} ({e.strerror}): {unused}")
         try:
             deadline = time.monotonic() + LOCK_WAIT
             while True:
@@ -412,7 +412,7 @@ class Run:
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
                         self.refuse(f"another request has held the code lock for over {LOCK_WAIT} s (fuser -v "
-                                    f"{path}): this code wasn't used; try again, or another node")
+                                    f"{path}): {unused}")
                     time.sleep(0.2)
             yield fd
         finally:
@@ -638,7 +638,8 @@ def enrol(cfg):
         sys.exit("not saved: no matching code")
     os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
     print("Saving it. If this fails, the old authenticator, if any, still works: delete the new entry.")
-    with r.sign_lock():   # so a code being checked on this node can't write the old state back over this one
+    # the lock, so a code being checked on this node can't write the old state back over this one
+    with r.sign_lock("the new secret wasn't saved; run enrol again"):
         replaced = os.path.exists(cfg.totp_file)
         # first: if this node can't save it, the secret stays. The shared copy may have it by then, which only clears
         # older wrong codes and refuses codes up to this step

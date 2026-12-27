@@ -161,6 +161,8 @@ class CodeCheckTest(unittest.TestCase):
             with pbg.Run(self.cfg).sign_lock(), self.assertRaises(SystemExit) as e:
                 pbg.enrol(self.cfg)
             self.assertIn("held the code lock", str(e.exception.code))
+            self.assertIn("the new secret wasn't saved", str(e.exception.code))
+            self.assertNotIn("this code", str(e.exception.code))
             self.assertEqual(pathlib.Path(self.cfg.totp_file).read_text(), RFC_SECRET + "\n")
             pbg.enrol(self.cfg)
         self.assertEqual(pathlib.Path(self.cfg.totp_file).read_text(), new + "\n")

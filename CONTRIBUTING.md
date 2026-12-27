@@ -28,8 +28,8 @@ When they do open:
   addresses (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `example.org`, and generic node
   names (`node1`).
 - **CI must pass:** shellcheck, Python compile, ruff and the tests (`python -m unittest discover -s tests`) on
-  Python 3.11 and 3.13, the site-data scan, and zizmor on the workflows and `dependabot.yml`
-  (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also analyses the Python, in the public
+  Python 3.11 and 3.13, the client's and `setup.sh`'s tests on macOS with its bash 3.2, the site-data scan, and
+  zizmor on the workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also analyses the Python, in the public
   repository; it isn't a required check.
 
 ## Before you push (maintainers)

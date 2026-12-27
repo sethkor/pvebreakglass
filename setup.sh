@@ -289,9 +289,9 @@ if [[ -n $key ]]; then   # before install, so the key reaches every node even if
       printf '%s key (its own file): ' "${nodes[$i]}"
     fi
     on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: can't add the key to authorized_keys
-Every node has the new files, and any node marked added or already there above has the key. No node has run install in
-this run, so SSH logins are as they were. Check the end of ${nodes[$i]}'s authorized_keys, then run setup.sh again: a
-key line already there is left alone"
+Every node has the new files, and any node marked added, already there or done above has the key. No node has run
+install in this run, so SSH logins are as they were. Check the end of ${nodes[$i]}'s authorized_keys, then run setup.sh
+again: a key line already there is left alone"
   done
   # the client config too, so bg.sh works if a later step stops
   client=${BG_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/pvebreakglass/client}
@@ -315,7 +315,8 @@ if [[ -n $key ]]; then   # before install turns SSH passwords off: a key that ca
         < /dev/null 2>&1)
       if [[ $out == *" ok, pvebreakglass "* ]]; then echo "ping $n: $out"; break; fi
       if (( try == 1 )); then sleep 2; continue; fi
-      echo "ping $n failed: $out (is this machine within --from? if the key has a passphrase, is it in ssh-agent?)"
+      echo "ping $n failed: $out (is this machine within --from and CLIENT_NETS?" \
+        "if the key has a passphrase, is it in ssh-agent?)"
       pingfail=1
     done
   done
@@ -323,7 +324,7 @@ if [[ -n $key ]]; then   # before install turns SSH passwords off: a key that ca
 Every node has the new files and the key, but none has run install in this run, so SSH logins are as they were.
 - If this machine is the client, fix it and run setup.sh again. To change --from or --as, first delete this key's line
   from root's authorized_keys (on one node if the nodes share the file, else on each): setup.sh refuses a different
-  line for the same key.
+  line for the same key. To change CLIENT_NETS, give the corrected file with --config.
 - If the key is another machine's, don't widen --from: ping each node from that machine (README, Manual setup, step 5),
   then run setup.sh again without --key"
 else
