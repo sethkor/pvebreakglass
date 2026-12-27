@@ -20,10 +20,13 @@ When they do open:
   from pip, so it installs by copying and is easy to audit. The client and `setup.sh` are bash 3.2 compatible.
 - **Security semantics are deliberate.** The code check, the lockout, the replay rule and the certificate options
   are described in the README; a change to any of them says why, in the PR and in the README.
-- **No site data:** run `tools/scan-site-data.sh --history .` (and with `--denylist` your own site's patterns, kept
-  outside the repo; see `tools/denylist.example`). CI runs `main`'s copy of the scanner with `main`'s
-  `tools/site-data-allow`, so a branch can't weaken or allow its own check. Examples use documentation addresses (`192.0.2.0/24`,
-  `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `example.org`, and generic node names (`node1`).
+- **No site data:** run `tools/scan-site-data.sh --history --allow tools/site-data-allow .` (and with `--denylist` your
+  own site's patterns, kept outside the repo; see `tools/denylist.example`). CI runs `main`'s copy of the scanner with
+  `main`'s `tools/site-data-allow`, so editing either on a branch changes nothing for that branch. The workflow itself
+  is the branch's own copy on a pull request, so a branch could still remove the scan step from
+  `.github/workflows/ci.yml`: review any change under `.github/` with that in mind. Examples use documentation
+  addresses (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`), `example.org`, and generic node
+  names (`node1`).
 - **CI must pass:** shellcheck, Python compile, ruff and the tests (`python -m unittest discover -s tests`) on
   Python 3.11 and 3.13, the site-data scan, and zizmor on the workflows and `dependabot.yml`
   (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also analyses the Python, in the public
