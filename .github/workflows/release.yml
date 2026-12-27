@@ -125,7 +125,8 @@ jobs:
         run: |
           [[ $ACTOR == "$OWNER" ]] || { echo "::error::only $OWNER releases (this run is $ACTOR's)"; exit 1; }
       # --verify-tag below only asks that the tag exists. One moved or replaced since the version job checked it (this job
-      # can run much later: a re-run) mustn't get a release, nor the tarball an attestation
+      # can run much later: a re-run) mustn't get a release, nor the tarball an attestation.
+      # The seconds between this and the release are the tag rulesets' to cover: only an admin can move a tag
       - name: The tag is still the one that was checked
         env:
           GH_TOKEN: ${{ github.token }}

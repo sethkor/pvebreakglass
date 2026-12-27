@@ -193,17 +193,17 @@ class ScanSiteData(unittest.TestCase):
                 self.assertIn("tag v1: private-ipv4", out)
 
     def test_an_authenticators_url(self):
-        secret = "ABCDEFGH" + "234567AB"
-        for url in ("otp" + f"auth://totp/x:root?secret={secret}&issuer=x",
-                    "otp" + f"auth://totp/My Lab:root?issuer=x&amp;secret={secret}",
-                    "otp" + f"auth://totp/x?issuer=x&secret={secret}",
-                    "OTP" + f"AUTH://TOTP/x?SECRET={secret.lower()}",
+        b32 = "ABCDEFGH" + "234567AB"
+        for url in ("otp" + f"auth://totp/x:root?secret={b32}&issuer=x",
+                    "otp" + f"auth://totp/My Lab:root?issuer=x&amp;secret={b32}",
+                    "otp" + f"auth://totp/x?issuer=x&secret={b32}",
+                    "OTP" + f"AUTH://TOTP/x?SECRET={b32.lower()}",
                     "otp" + "auth-migration://offline?data=" + "C" * 40):
             with self.subTest(url=url):
                 code, out = self.scan(f'uri = "{url}"\n')
                 self.assertEqual(code, 1, out)
                 self.assertIn("otpauth-secret", out)
-                self.assertNotIn(secret, out)
+                self.assertNotIn(b32, out)
         self.assertClean("otp" + "auth://totp/x:root?secret={secret}&issuer=x\n")
 
     def test_an_address_beside_an_underscore_or_after_a_colon(self):
