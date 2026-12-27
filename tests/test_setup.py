@@ -38,6 +38,8 @@ FAKE_SSH = textwrap.dedent(r'''
     if cmd == "ping":
         if host in env("FAKE_PING_FAIL").split(","):
             print("Permission denied (publickey)."); sys.exit(255)
+        if host in env("FAKE_OUTSIDE_NETS").split(","):
+            print("pvebreakglass: 198.51.100.7 is outside 192.0.2.0/24"); sys.exit(1)
         print(f"{host} ok, pvebreakglass 0.1.1")
     elif "command -v pveversion" in cmd:
         if host in env("FAKE_NOT_PVE").split(","):
@@ -50,6 +52,8 @@ FAKE_SSH = textwrap.dedent(r'''
         if cmd.startswith("rm") and host in env("FAKE_GONE_AFTER_CHECKS").split(","):
             (state / f"{host}.gone").touch()   # its last call in step 1: the master closes while at the prompt
     elif m := re.search(r'install -m (\d+) "\$t" (\S+);', cmd):
+        if f"{host}:{m[2]}" == env("FAKE_PUT_FAIL"):
+            print("No space left on device", file=sys.stderr); sys.exit(1)
         (state / (host + m[2].replace("/", "_"))).write_text(m[1] + "\n" + stdin)
     elif "pvebreakglass status" in cmd:
         if cmd.startswith("PVEBREAKGLASS_CONFIG=") and host in env("FAKE_BAD_CONFIG").split(","):
@@ -70,6 +74,8 @@ FAKE_SSH = textwrap.dedent(r'''
     elif cmd.startswith("readlink"):
         print("/etc/pve/priv/authorized_keys" if env("FAKE_SHARED") else "/root/.ssh/authorized_keys")
     elif cmd.startswith("bash -c "):
+        if host in env("FAKE_KEY_FAIL").split(",") and "check=1" not in cmd:
+            sys.exit(1)
         ak = state / f"{host}.ssh"
         ak.mkdir(exist_ok=True)
         sys.exit(subprocess.run(["bash", "-c", cmd.replace("/root/.ssh", str(ak))]).returncode)
@@ -202,7 +208,12 @@ class Setup(unittest.TestCase):
         # the key line goes in before install turns SSH passwords off
         cmds = self.cmds()
         add = next(i for i, c in enumerate(cmds) if c.startswith("bash -c") and "check=1" not in c)
-        self.assertLess(add, next(i for i, c in enumerate(cmds) if c.startswith(PBG + " install")))
+        install = next(i for i, c in enumerate(cmds) if c.startswith(PBG + " install"))
+        self.assertLess(add, install)
+        # and so do the pings of every node, after the key
+        pinged = [i for i, c in enumerate(cmds) if c == "ping"]
+        self.assertLess(add, min(pinged))
+        self.assertLess(max(pinged), install)
 
         # again: the line is already there, the client config is kept
         r = self.run_setup(*self.key_args(), "--domain", "example.org", "n1", "n2", FAKE_SHARED="1")
@@ -234,13 +245,25 @@ class Setup(unittest.TestCase):
 
     def test_an_agent_only_key_and_a_failed_ping(self):
         (self.tmp / ".ssh" / "pvebreakglass").unlink()
-        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_PING_FAIL="n2")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_PING_FAIL="n2")   # as from an address outside --from
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("failed a ping", r.stderr)
+        self.assertIn("SSH logins are as they were", r.stderr)
+        self.assertIn("then run setup.sh again without --key", r.stderr)   # the way on for another machine's key
+        self.assertEqual([c["host"] for c in self.log() if c["cmd"] == "ping"], ["n1", "n2", "n2"])   # tried twice
+        # no node is locked: install ran on none of them, the one that answered included
+        self.assertFalse([c for c in self.cmds() if c.startswith(PBG + " install")])
         client = (self.tmp / ".config" / "pvebreakglass" / "client").read_text()
         self.assertIn(f"BG_SIGN_IDENTITY={self.key}\n", client)
         self.assertIn("ping n1: n1 ok", r.stdout)
         self.assertIn("ping n2 failed: Permission denied", r.stdout)
+
+    def test_a_client_outside_client_nets_stops_before_install(self):
+        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_OUTSIDE_NETS="n1,n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ping n1 failed: pvebreakglass: 198.51.100.7 is outside 192.0.2.0/24", r.stdout)
+        self.assertIn("To change CLIENT_NETS", r.stderr)
+        self.assertFalse([c for c in self.cmds() if c.startswith(PBG + " install")])
 
     def test_bg_config_is_honoured(self):
         mine = self.tmp / "mine"
@@ -297,6 +320,24 @@ class Setup(unittest.TestCase):
         self.config.write_text('CLIENT_NETS=192.0.2.0/24\nNOTIFY_WEBHOOK_FILE="/etc/pvebreakglass/webhook"\n')
         r = self.run_setup("--config", str(self.config), "--webhook", str(hook), "n1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_step_2_failure_names_the_nodes_it_changed(self):
+        script, config = "/usr/local/sbin/pvebreakglass", "/etc/pvebreakglass/config"
+        for fail, says in ((f"n1:{config}", "Changed by this run: n1 (perhaps only some of them)"),
+                           (f"n3:{script}", "Changed by this run: n1, n2 (all the new files) and n3 (perhaps only")):
+            with self.subTest(fail=fail):
+                r = self.run_setup("--config", str(self.config), "n1", "n2", "n3", FAKE_PUT_FAIL=fail)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(f"setup: {fail[:2]}: can't install the", r.stderr)
+                self.assertIn(says, r.stderr)
+                self.assertFalse([c for c in self.cmds() if c.startswith(PBG + " install")])
+
+    def test_a_key_that_cant_be_added_stops_before_install(self):
+        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_KEY_FAIL="n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n2: can't add the key to authorized_keys", r.stderr)
+        self.assertIn("Every node has the new files", r.stderr)
+        self.assertFalse([c for c in self.cmds() if c == "ping" or c.startswith(PBG + " install")])
 
     def test_install_failing_stops_at_that_node(self):
         r = self.run_setup("--config", str(self.config), "n1", "n2", "n3", FAKE_INSTALL_FAIL="n2")
