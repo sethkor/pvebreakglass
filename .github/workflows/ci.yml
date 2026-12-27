@@ -92,8 +92,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The scanner and the allowlist are main's (tools/site-data-allow: what is meant to be published), as in the
-      # pre-push hook, so a branch can neither allow its own finding nor weaken the scan that checks it. When main's
-      # scanner can't be read (no origin/main in the checkout), the job fails: it never falls back to the branch's.
+      # pre-push hook, so a branch's changes to either don't count for its own check. This workflow is the branch's own
+      # copy on a pull request, though: a branch could edit this step, so review does the rest. When main's scanner
+      # can't be read (no origin/main in the checkout), the job fails: it never falls back to the branch's.
       - name: Scan the tree and every commit
         run: |
           git show origin/main:tools/site-data-allow > "$RUNNER_TEMP/allow" 2>/dev/null || : > "$RUNNER_TEMP/allow"

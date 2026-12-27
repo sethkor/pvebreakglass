@@ -14,8 +14,8 @@
 #   --create-ca       create the cluster's CA on the first node: only for a cluster without one, and refused
 #                     otherwise (so a second CA can't appear by accident). Without it, a cluster with no CA is refused
 #   --identity FILE   log in to the nodes with this key (and its certificate beside it) only. On a cluster already set
-#                     up, root has no password or standing key left: `bg.sh sign <code>`, then --identity with
-#                     bg.sh's key, $(bg.sh dir)/k
+#                     up, root has no SSH password login or standing key left: `bg.sh sign <code>`, then --identity
+#                     with bg.sh's key, $(bg.sh dir)/k
 #   --yes             don't ask before changing anything
 #
 # What it does, in order (the README's Manual setup is the same steps by hand):
@@ -27,15 +27,15 @@
 #   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node. With --key, also the
 #      key's authorized_keys line (once in the cluster's shared file, and in each node's own file where a node has
 #      one) and the client config if there isn't one, before install turns SSH passwords off: if a later step fails,
-#      enrolling and bg.sh still reach every node.
-#   3. Runs `pvebreakglass install` on every node, with --create-ca on the first node if you gave it.
-#   4. Checks every node: the same CA, sshd trusting it, the watcher active, the same config.
-#   5. With --key: a ping of every node with that key (exit 1 if one fails).
+#      enrolling and bg.sh still reach every node. If a node fails here, it says which nodes have changed.
+#   3. With --key: pings every node with that key, and stops if one fails, while SSH logins are still as they were.
+#   4. Runs `pvebreakglass install` on every node, with --create-ca on the first node if you gave it.
+#   5. Checks every node: the same CA, sshd trusting it, the watcher active, the same config.
 # It ends by printing the one step it can't do: `pvebreakglass enrol`, in the Proxmox VE web UI's Shell.
 #
 # Running it again is safe: it installs the same files again and runs install again, which leaves sshd alone when
 # nothing changed and restarts the login watcher; a key already in authorized_keys is left alone. It also upgrades:
-# run it from the new release without --config. A run that stops after step 3 has begun can leave nodes without SSH
+# run it from the new release without --config. A run that stops after step 4 has begun can leave nodes without SSH
 # passwords (unless ROOT_KEY_ONLY=0): it then says how to reach them (the web UI's Shell, or enrol and log in again
 # with --identity).
 # `install` turns SSH passwords off; the connections opened in step 1 stay open through that, so a password login
@@ -223,6 +223,7 @@ else echo "- keep each node's /etc/pvebreakglass/config"; fi
 if [[ -n $key ]]; then
   echo "- add to root's authorized_keys: $keyline"
   echo "- write the client config if there isn't one"
+  echo "- ping every node with $key's key, and stop before pvebreakglass install if one fails"
 fi
 if (( create )); then
   echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA)"
@@ -232,7 +233,6 @@ else
 fi
 echo "  (SSH by key or certificate only for root, no SSH passwords for anyone, unless the config sets ROOT_KEY_ONLY=0)"
 echo "- check every node: the same CA, sshd trusting it, the watcher active, the same config"
-[[ -z $key ]] || echo "- ping every node with $key's key"
 if (( ! yes )); then
   [[ -t 0 ]] || die "not a terminal: pass --yes to go ahead without asking"
   read -r -p "Go ahead? [y/N] " a
@@ -259,13 +259,23 @@ The nodes that ran install may no longer take SSH passwords (install turns them 
 only once its own checks pass). To finish: $how"
 }
 
+# A failure in step 2, on node $n: say which nodes this run has changed, so a mixed cluster isn't a surprise
+changed=""   # the nodes that have every new file, comma separated
+mixed() {
+  die "$n: $1
+Changed by this run: ${changed:+$changed (all the new files) and }$n (perhaps only some of them). No node has run
+install in this run, so SSH logins are as they were. Fix $n, then run setup.sh again: it installs the same files on
+every node"
+}
+
 say "2. Install the files (and the client key)"
 for i in "${!nodes[@]}"; do
   n=${nodes[$i]}
-  on "$i" "install -d -m 755 /etc/pvebreakglass" < /dev/null || die "$n: can't make /etc/pvebreakglass"
-  put "$i" "$script" /usr/local/sbin/pvebreakglass 755 || die "$n: can't install the script"
-  [[ -z $config ]] || put "$i" "$config" /etc/pvebreakglass/config 644 || die "$n: can't install the config"
-  [[ -z $webhook ]] || put "$i" "$webhook" /etc/pvebreakglass/webhook 600 || die "$n: can't install the webhook"
+  on "$i" "install -d -m 755 /etc/pvebreakglass" < /dev/null || mixed "can't make /etc/pvebreakglass"
+  put "$i" "$script" /usr/local/sbin/pvebreakglass 755 || mixed "can't install the script"
+  [[ -z $config ]] || put "$i" "$config" /etc/pvebreakglass/config 644 || mixed "can't install the config"
+  [[ -z $webhook ]] || put "$i" "$webhook" /etc/pvebreakglass/webhook 600 || mixed "can't install the webhook"
+  changed+="${changed:+, }$n"
   echo "$n: done"
 done
 if [[ -n $key ]]; then   # before install, so the key reaches every node even if a later step stops
@@ -278,7 +288,10 @@ if [[ -n $key ]]; then   # before install, so the key reaches every node even if
     else
       printf '%s key (its own file): ' "${nodes[$i]}"
     fi
-    on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: authorized_keys unchanged"
+    on "$i" "bash -c $(printf %q "$script_add")" < /dev/null || die "${nodes[$i]}: can't add the key to authorized_keys
+Every node has the new files, and any node marked added or already there above has the key. No node has run install in
+this run, so SSH logins are as they were. Check the end of ${nodes[$i]}'s authorized_keys, then run setup.sh again: a
+key line already there is left alone"
   done
   # the client config too, so bg.sh works if a later step stops
   client=${BG_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/pvebreakglass/client}
@@ -293,7 +306,31 @@ if [[ -n $key ]]; then   # before install, so the key reaches every node even if
   fi
 fi
 
-say "3. pvebreakglass install"
+if [[ -n $key ]]; then   # before install turns SSH passwords off: a key that can't reach a node stops the run here
+  say "3. Ping every node with the client key"
+  pingfail=0
+  for n in "${nodes[@]}"; do
+    for try in 1 2; do   # once more after a pause: a shared authorized_keys takes a moment to reach every node
+      out=$(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ControlPath=none -i "$ident" "root@$(host "$n")" ping \
+        < /dev/null 2>&1)
+      if [[ $out == *" ok, pvebreakglass "* ]]; then echo "ping $n: $out"; break; fi
+      if (( try == 1 )); then sleep 2; continue; fi
+      echo "ping $n failed: $out (is this machine within --from? if the key has a passphrase, is it in ssh-agent?)"
+      pingfail=1
+    done
+  done
+  (( pingfail == 0 )) || die "the client key failed a ping (above)
+Every node has the new files and the key, but none has run install in this run, so SSH logins are as they were.
+- If this machine is the client, fix it and run setup.sh again. To change --from or --as, first delete this key's line
+  from root's authorized_keys (on one node if the nodes share the file, else on each): setup.sh refuses a different
+  line for the same key.
+- If the key is another machine's, don't widen --from: ping each node from that machine (README, Manual setup, step 5),
+  then run setup.sh again without --key"
+else
+  say "3. Ping every node with the client key: skipped (no --key)"
+fi
+
+say "4. pvebreakglass install"
 for i in "${!nodes[@]}"; do
   c=""; (( i == 0 && create )) && c=" --create-ca"
   echo "-- ${nodes[$i]}: pvebreakglass install$c"
@@ -301,7 +338,7 @@ for i in "${!nodes[@]}"; do
     || locked "${nodes[$i]}: install failed (above). The nodes after it have the new files (step 2) but haven't run install"
 done
 
-say "4. Check every node"
+say "5. Check every node"
 ca0="" cfg0="" bad=0
 for i in "${!nodes[@]}"; do
   st=$(on "$i" "$pbg status; echo \"config: \$(sha256sum < /etc/pvebreakglass/config | cut -c1-16)\"" < /dev/null)
@@ -322,18 +359,6 @@ for i in "${!nodes[@]}"; do
 done
 (( bad == 0 )) || locked "fix the nodes above (pvebreakglass status on each)"
 
-if [[ -n $key ]]; then
-  say "5. Ping every node with the client key"
-  pingfail=0
-  for n in "${nodes[@]}"; do
-    out=$(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ControlPath=none -i "$ident" "root@$(host "$n")" ping \
-      < /dev/null 2>&1)
-    if [[ $out == *" ok, pvebreakglass "* ]]; then echo "ping $n: $out"
-    else echo "ping $n failed: $out (is this machine within --from and CLIENT_NETS? is the key in ssh-agent?)"
-      pingfail=1; fi
-  done
-fi
-
 say "Done. One step left, which needs you"
 cat <<EOF
 Enrol your authenticator: in the Proxmox VE web UI select a node, open Shell and run
@@ -344,4 +369,3 @@ Then put client/bg.sh on your PATH and sign in (README, First sign-in).
 If you gave root a key of your own just for this, remove it from root's authorized_keys now: from here on, root is
 reached by break-glass.
 EOF
-(( ! ${pingfail:-0} )) || { echo "setup: the nodes are set up, but the client key failed a ping (above)" >&2; exit 1; }
