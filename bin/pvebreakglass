@@ -720,7 +720,8 @@ def watch_root(cfg):
     (or one that can't be read) is named in the announcement, never a reason to stay quiet.
 
     It picks up where it stopped (watch_from): first the logins since then, then it follows. The position is saved
-    after each announcement, so being killed in between announces that login twice rather than never."""
+    after each announcement, so being killed in between announces that login twice rather than never, and once it has
+    caught up, at the last line read, so the lines before that aren't read again."""
     r = Run(cfg, "sshd")
     ca = ca_fingerprint(cfg)
     last = watch_from(r)
@@ -728,12 +729,13 @@ def watch_root(cfg):
     # too. --cursor shows its entry again (skipped here); not --after-cursor, which systemd 252 lets skip one entry too
     # many when the cursor's own entry isn't one of sshd's. --no-tail: everything since then, not -f's last 10.
     for follow in ([], ["-f", "--no-tail"]) if last else (["-f", "-n", "0"],):
-        where = [f"--cursor={last}"] if last else []
+        where, seen = [f"--cursor={last}"] if last else [], last
         p = subprocess.Popen([*JOURNAL, *follow, *where, "_UID=0", "_COMM=sshd-session", "_COMM=sshd"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace")
         for line in p.stdout:
             e = _entry(line)
             cursor, text = str(e.get("__CURSOR") or ""), e.get("MESSAGE")
+            seen = cursor if CURSOR.match(cursor) else seen
             m = login_pattern(cfg).match(text) if isinstance(text, str) else None   # bytes aren't one of these lines
             if not m or cursor == last:
                 continue
@@ -745,6 +747,9 @@ def watch_root(cfg):
                 last = cursor
                 save_cursor(r, cursor)
         rc = p.wait()
+        if not follow and seen != last:   # every line up to here was dealt with, even if journalctl then failed
+            last = seen
+            save_cursor(r, last)
         if rc and not follow:
             r.log(syslog.LOG_WARNING, f"journalctl failed ({rc}) reading the logins made while the watcher was stopped")
     sys.exit(f"journalctl ended ({rc})")

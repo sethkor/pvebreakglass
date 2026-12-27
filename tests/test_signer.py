@@ -584,6 +584,18 @@ class ServeTest(unittest.TestCase):
         self.assertIn("--no-tail", argvs[1])
         self.assertEqual(self.saved(), "s=1;i=7")
 
+    def test_the_watcher_doesnt_read_the_same_lines_twice(self):
+        """Once it has caught up it follows from the last line it read, a login or not, and a restart starts there."""
+        self.watch()
+        other = "Accepted publickey for root from 192.0.2.3 port 5 ssh2: ED25519 SHA256:abc"
+        old = [self.entry("s=1;i=5", self.LOGIN), self.entry("s=1;i=6", other), self.entry("s=1;i=7", other)]
+        posts, argvs = self.watch(old, [old[-1], self.entry("s=1;i=8", self.LOGIN)])
+        self.assertEqual(posts, [self.SAID] * 2)
+        self.assertIn("--cursor=s=1;i=7", argvs[1])
+        self.assertEqual(self.saved(), "s=1;i=8")
+        self.watch([self.entry("s=1;i=8", self.LOGIN), self.entry("s=1;i=9", other)])
+        self.assertEqual(self.saved(), "s=1;i=9")
+
     def test_a_login_announced_late_says_when(self):
         posts, _ = self.watch([self.entry("s=1;i=5", self.LOGIN, at=time.time() - 3600)])
         self.assertRegex(posts[0], r" \(at \d{4}-\d\d-\d\d \d\d:\d\d, announced late\)$")
