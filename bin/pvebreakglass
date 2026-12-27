@@ -425,7 +425,9 @@ class Run:
 
         Announcements go out after the lock is released: a webhook that's down takes longer than LOCK_WAIT, and would
         refuse the next request. The state is saved before that, under the lock, so the count and the replay check
-        don't depend on them. If this node can't save it, a correct code is refused too (it could be used again)."""
+        don't depend on them. If this node can't save it, every code gets the same refusal: a correct one
+        could be used again, and a wrong one may be counted nowhere, so a different answer would let someone holding a
+        client key try codes without limit and learn the right one."""
         cfg, unsaved = self.cfg, None
         with self.sign_lock():
             secret = self.totp_secret()   # read under the lock, which enrol holds to replace it
@@ -454,10 +456,12 @@ class Run:
                                         f"every code refused for {cfg.fail_window // 60} min{note}")
             else:
                 self.post("⛔", f"{what}: wrong or reused code ({len(st['fails'])}/{cfg.max_fails}){note}")
-            self.refuse("wrong or already used code", self.code_refused)
-        if unsaved:
+            if not unsaved:
+                self.refuse("wrong or already used code", self.code_refused)
+        elif unsaved:
             self.post("❌", f"{what}: refused, {unsaved}")
-            self.refuse(f"{unsaved}, so the code is refused: try another node, with a new code")
+        if unsaved:   # one answer, right or wrong: only the announcement says which
+            self.refuse(f"{unsaved}, so it refuses every code: try another node, with a new code")
 
 
 # --- signing ---------------------------------------------------------------------------------------------------------
@@ -633,10 +637,12 @@ def enrol(cfg):
     else:
         sys.exit("not saved: no matching code")
     os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
-    print("Saving it. If this fails, nothing has changed: delete the new entry from your app.")
+    print("Saving it. If this fails, the old authenticator, if any, still works: delete the new entry.")
     with r.sign_lock():   # so a code being checked on this node can't write the old state back over this one
         replaced = os.path.exists(cfg.totp_file)
-        r.save_state({"last": c, "fails": [], "since": time.time()})   # first: if it can't be, the secret stays
+        # first: if this node can't save it, the secret stays. The shared copy may have it by then, which only clears
+        # older wrong codes and refuses codes up to this step
+        r.save_state({"last": c, "fails": [], "since": time.time()})
         write_private(cfg.totp_file, secret + "\n")
     subprocess.run(["clear"], check=False)
     r.post("\U0001F511", "break-glass authenticator " + ("replaced: the old one no longer works" if replaced

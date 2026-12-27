@@ -504,12 +504,13 @@ printf '%s\n' "$code" | pvebreakglass check-code "deploy override" && do_the_ove
 as `sign` does, with the same secret, state and lock: a code works once across `sign` and every `check-code`, and one
 lockout covers them all. It exits 0 and prints nothing when the code is accepted; 2 when the code itself is refused
 (wrong, already used, or during a lockout); and 1 for anything else (bad input, no secret, the lock held too long, a
-node that can't save its code state, a broken config), each with the reason on stderr. It refuses to read the code from a terminal. A wrong code and a
-lockout are announced as for `sign`, with `WHAT` in the text and `root` as `<who>`; an accepted one is only logged
-(`event=accepted`), since your tool announces what it does. `WHAT` is up to 64 letters, digits, spaces and `_()-` (no
-`.`, `:` or `/`, so it can't be a link), starting with a letter and never with 3 digits in a row, so a code passed by
-mistake as `WHAT` is refused and never logged. `check-code` always reads `/etc/pvebreakglass/config`, like `sign`:
-`PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't point the check at another secret.
+node that can't save its code state, whatever the code, a broken config), each with the reason on stderr. It refuses
+to read the code from a terminal. A wrong code and a lockout are announced as for `sign`, with `WHAT` in the text and
+`root` as `<who>`; an accepted one is only logged (`event=accepted`), since your tool announces what it does. `WHAT`
+is up to 64 letters, digits, spaces and `_()-` (no `.`, `:` or `/`, so it can't be a link), starting with a letter and
+never with 3 digits in a row, so a code passed by mistake as `WHAT` is refused and never logged. `check-code` always
+reads `/etc/pvebreakglass/config`, like `sign`: `PVEBREAKGLASS_CONFIG` is ignored, so a caller's environment can't
+point the check at another secret.
 
 ## What install changes on a node
 
@@ -743,7 +744,8 @@ key, a `from=` or `CLIENT_NETS` that doesn't match your address, or a node that'
 with this too, so `bg.sh sign` stops before it spends a code.
 
 **"this node can't save its code state in ...".** `STATE_DIR` is full, read-only or not a directory. The node refuses
-every code until it's fixed, since it couldn't tell a used one; sign on another node with a new code
+every code until it's fixed, since it couldn't tell a used one, and gives a right and a wrong one the same answer, so
+nobody can use it to find the right one (the announcement says which it was); sign on another node with a new code
 (`BG_NODES="node2 node3" bg.sh sign <code>`).
 
 **The certificate is refused at login** (`Permission denied (publickey)`):

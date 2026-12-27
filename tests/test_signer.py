@@ -44,11 +44,16 @@ class TotpTest(unittest.TestCase):
         self.assertEqual(pbg.code_counter(RFC_SECRET, pbg.totp(RFC_SECRET, now + 1), now, now=T0), now + 1)
 
 
+def enrolled(cfg):
+    """Puts the RFC's published test secret where `enrol` would put a real one."""
+    pathlib.Path(cfg.totp_file).write_text(RFC_SECRET + "\n")
+
+
 class CodeCheckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = config(self.tmp.name)
-        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET + "\n")
+        enrolled(self.cfg)
         self.run_ = pbg.Run(self.cfg, "alice@192.0.2.10", "192.0.2.10")
         self.posts = []
         self.run_.post = lambda icon, text: self.posts.append((icon, text))
@@ -126,17 +131,19 @@ class CodeCheckTest(unittest.TestCase):
         self.assertEqual(len(free), 1)
 
     def test_state_that_cant_be_saved_here(self):
-        """Neither code is accepted; the wrong one is announced, and counted in the shared copy; both exit cleanly."""
+        """Neither code is accepted; the wrong one is announced, and counted in the shared copy. Whoever asked gets one
+        answer for both: a wrong code may be counted nowhere, so a different one would help them guess."""
         os.rmdir(self.cfg.state_dir)
         pathlib.Path(self.cfg.state_dir).write_text("a file, not a directory")
         with self.assertRaises(SystemExit) as e:
             self.verb(self.wrong())
-        self.assertEqual(e.exception.code, pbg.REFUSED)
+        answer = e.exception.code
+        self.assertIn("can't save its code state", str(answer))            # a message: exit 1, not REFUSED
         self.assertIn("(1/5); this node can't save its code state", self.vposts[-1][2])
         self.assertEqual(len(pbg.load_state(self.cfg, now=self.now)["fails"]), 1)
         with self.assertRaises(SystemExit) as e:
             self.verb(code_at(self.now))
-        self.assertIn("can't save its code state", str(e.exception.code))   # a message: exit 1, not REFUSED
+        self.assertEqual(e.exception.code, answer)
         self.assertNotIn("accepted: deploy override", self.lines)
         self.assertEqual(self.vposts[-1][1], "❌")
         self.assertEqual(pbg.load_state(self.cfg, now=self.now)["last"], int(self.now) // 30)   # used up elsewhere too
@@ -177,9 +184,12 @@ class CodeCheckTest(unittest.TestCase):
                 os.rmdir(d)
         pathlib.Path(self.cfg.state_dir).write_text("a file, not a directory")
         os.mkdir(self.cfg.shared_state)                           # a directory: can't be opened to write
+        answers = []
         for code in (code_at(self.now), self.wrong()):
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(SystemExit) as e:
                 self.verb(code)
+            answers.append(e.exception.code)
+        self.assertEqual(answers[0], answers[1])                  # nothing counted, so nothing told apart
         self.assertNotIn("accepted: deploy override", self.lines)
 
     def test_lockout_after_max_fails_refuses_correct_code_silently(self):
@@ -635,7 +645,7 @@ class SignTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cfg = config(self.tmp.name, cert_minutes=30, key_id_prefix="bg")
-        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET)
+        enrolled(self.cfg)
         pathlib.Path(self.cfg.ca).write_text("not really a key")
         self.posts = []
         self.calls = []
@@ -778,7 +788,7 @@ class ProcessTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cfg = config(self.tmp.name)
-        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET + "\n")
+        enrolled(self.cfg)
 
     def start(self, code):
         p = subprocess.Popen([sys.executable, "-c", self.DRIVER, str(ROOT / "tests"), self.tmp.name], text=True,
@@ -808,9 +818,9 @@ class ProcessTest(unittest.TestCase):
         near = {pbg.totp(RFC_SECRET, int(time.time()) // 30 + i) for i in range(-2, 4)}
         self.assertEqual(self.finish(self.start(next(c for c in ("000000", "111111", "222222", "333333", "444444",
                                                                  "555555", "666666") if c not in near))), 2)
-        os.unlink(self.cfg.totp_file)
+        os.rename(self.cfg.totp_file, self.cfg.totp_file + ".away")
         self.assertEqual(self.finish(self.start(good)), 1)                                       # no secret
-        pathlib.Path(self.cfg.totp_file).write_text(RFC_SECRET + "\n")
+        os.rename(self.cfg.totp_file + ".away", self.cfg.totp_file)
         self.assertEqual(self.finish(self.start(good)), 0)
 
 
