@@ -138,7 +138,7 @@ class ScanSiteData(unittest.TestCase):
     def test_utf16_and_binary_files(self):
         ip = dotted(10, 3, 3, 3)
         for name, data in (("LE", f"host {ip}\n".encode("utf-16")), ("BE", f"host {ip}\n".encode("utf-16-be")),
-                           ("binary", b"\x7fELF\0\1\2 " + ip.encode() + b"\0\xff")):
+                           ("binary", b"\x7fELF\0\1\2\0host\0" + ip.encode() + b"\0name=x\0")):
             def add(d, git, data=data, gone=False):
                 with open(os.path.join(d, "x.bin"), "wb") as f:
                     f.write(data)
@@ -150,7 +150,7 @@ class ScanSiteData(unittest.TestCase):
             with self.subTest(name=name):
                 code, out = self.history(add)
                 self.assertEqual(code, 1, out)
-                self.assertIn("x.bin:1: private-ipv4", out)
+                self.assertEqual(out.count("x.bin:1: private-ipv4: " + ip), 1, out)
                 code, out = self.history(lambda d, git, add=add: add(d, git, gone=True))
                 self.assertEqual(code, 1, out)
                 self.assertIn("history ", out)
@@ -186,7 +186,7 @@ class ScanSiteData(unittest.TestCase):
         self.assertEqual(code, 0, out)
         for name, change in (("tagger", tag(tagger=ip, tail=sig)), ("message", tag(message=ip, tail=sig)),
                              ("in the block", tag(tail=(begin, f"Comment: {ip}", "U1NIU0lH", end))),
-                             ("after it", tag(tail=(*sig, ip)))):
+                             ("after it", tag(tail=(*sig, ip))), ("not a signature", tag(tail=(begin, ip, end)))):
             with self.subTest(name=name):
                 code, out = self.history(change)
                 self.assertEqual(code, 1, out)
@@ -195,6 +195,7 @@ class ScanSiteData(unittest.TestCase):
     def test_an_authenticators_url(self):
         secret = "ABCDEFGH" + "234567AB"
         for url in ("otp" + f"auth://totp/x:root?secret={secret}&issuer=x",
+                    "otp" + f"auth://totp/My Lab:root?issuer=x&amp;secret={secret}",
                     "otp" + f"auth://totp/x?issuer=x&secret={secret}",
                     "OTP" + f"AUTH://TOTP/x?SECRET={secret.lower()}",
                     "otp" + "auth-migration://offline?data=" + "C" * 40):
@@ -211,6 +212,9 @@ class ScanSiteData(unittest.TestCase):
         for line, cat in ((f"host_{v4}", "private-ipv4"), (f"{v4}_old", "private-ipv4"), (f"ip:{v4}", "private-ipv4"),
                           (f"addr:{v6}", "private-ipv6"), (f"node:{v6}", "private-ipv6"), (f"add:{v6}", "private-ipv6"),
                           (f"'ip':{v6}", "private-ipv6"), (f"ip_{v6}", "private-ipv6"), (f"mac:{mac}", ": mac:"),
+                          (f"from {v6}: icmp_seq=1", "private-ipv6"), (f"{mac}: up", ": mac:"),
+                          (f"a:addr:{v6}", "private-ipv6"), (f"net:mac:{mac}", ": mac:"),
+                          (f"{v6[:-1]}/64", "private-ipv6"),
                           (f"net0_{mac}", ": mac:")):
             with self.subTest(line=line):
                 code, out = self.scan(line + "\n")
@@ -218,7 +222,8 @@ class ScanSiteData(unittest.TestCase):
                 self.assertIn(cat, out)
                 self.assertEqual(len(out.splitlines()), 1, "found once")
         self.assertHit(v6 + "\n", "private-ipv6")
-        self.assertClean("addr:2001:db8::1 at:12:34:56 std::vector v" + dotted(1, 2, 3, 4) + "\n")
+        self.assertClean(coloned(*["ab"] * 7) + " " + coloned(*["cd"] * 16) + "\n")   # 7 bytes, 16: not a MAC
+        self.assertClean("addr:2001:db8::1 2001:db8::1: at:12:34:56 std::vector v" + dotted(1, 2, 3, 4) + "\n")
 
     def test_history_ignores_global_attributes(self):
         """A global attributes file can't hide a patch from --history. A diff driver whose textconv prints nothing

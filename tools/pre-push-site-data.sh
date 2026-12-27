@@ -119,12 +119,17 @@ while read -r _lref lsha rref _rsha; do
   esac
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
   # As scan_site_data.py's --history: --text (above), --cc for a merge's own changes, and the user's git config
-  # (color, an external diff, textconv) can't change what's scanned. NULs stripped, as the scan does itself.
+  # (color, an external diff, textconv) can't change what's scanned. NULs
+  # stripped (UTF-16 text) and, if there were any, again as spaces (a binary's strings, which would run together).
   if ! gitlog -p --cc --no-color --no-ext-diff --no-textconv \
       --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
     rc=1; continue
   fi
   tr -d '\000' <"$tmp/raw" >"$tmp/commits/log.txt" || { rc=1; continue; }
+  rm -f "$tmp/commits/log-nuls.txt"
+  if ! cmp -s "$tmp/raw" "$tmp/commits/log.txt"; then
+    tr '\000' ' ' <"$tmp/raw" >"$tmp/commits/log-nuls.txt" || { rc=1; continue; }
+  fi
   scan --denylist "$deny" --allow "$tmp/allow" "$top" >&2 || rc=1
   scan --denylist "$deny" --allow "$tmp/allow" "$tmp/commits" >&2 || rc=1
 done

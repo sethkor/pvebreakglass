@@ -158,8 +158,9 @@ class ReleaseGuards(unittest.TestCase):
     def test_publish_refuses_a_tag_that_changed(self):
         name = "The tag is still the one that was checked"
         env = {"TAG": "v1.2.3", "GH_REPO": "o/r", "GH_TOKEN": "x"}
-        gh = '[ "$2" = repos/o/r/git/ref/tags/v1.2.3 ] || exit 9; [ -n "$NOW" ] || exit 1; echo "$NOW"'
-        for obj, now, want in ((self.SHA, self.SHA, 0), (self.SHA, self.OTHER, 1), (self.SHA, "", 1), ("", "", 1)):
+        gh = '[ "$2" = repos/o/r/git/ref/tags/v1.2.3 ] || exit 9; [ "$NOW" != fails ] || exit 1; echo "$NOW"'
+        for obj, now, want in ((self.SHA, self.SHA, 0), (self.SHA, self.OTHER, 1), (self.SHA, "fails", 1),
+                               (self.SHA, "", 1), ("", "", 1)):
             with self.subTest(obj=obj, now=now):
                 self.assertEqual(self.run_step(name, {"gh": gh}, OBJECT=obj, NOW=now, **env)[0], want)
 

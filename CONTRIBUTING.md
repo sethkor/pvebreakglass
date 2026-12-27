@@ -64,11 +64,11 @@ The release key is `pvebreakglass-release`, listed in `.github/allowed_signers` 
    GitHub login alone can't make.
 3. **Actions → Release → Run workflow**, branch `main`, version `vX.Y.Z`. The workflow refuses unless you started
    it, on `main`, and `tools/verify-release-tag.sh` passes (vX.Y.Z, matching `VERSION`, signed by an allowed key, on
-   `main`'s first-parent history) with the tag on the commit the run is for, and again just before publishing if the
-   tag isn't still the same object. Then it runs the CI checks again on that
+   `main`'s first-parent history) with the tag on the commit the run is for. Then it runs the CI checks again on that
    commit and publishes the tarball (without `.github/`, `tests/`, `tools/` and the lint config), `SHA256SUMS`, and
    a build provenance attestation of the tarball, attached as `pvebreakglass-vX.Y.Z.tar.gz.sigstore.json` (README.md,
-   "Install", says how to check both). If `main` moved between the tag and the run, it refuses: tag the new head with
+   "Install", says how to check both). Just before publishing it checks that the tag is still the object it verified,
+   and refuses if not. If `main` moved between the tag and the run, it refuses: tag the new head with
    a new version.
 
 Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on

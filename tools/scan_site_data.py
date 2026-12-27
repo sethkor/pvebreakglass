@@ -25,15 +25,20 @@ SHARED_V4 = ipaddress.ip_network((0x64400000, 10))   # RFC 6598 carrier-grade NA
 ALLOWED_V4_TEXT = {"0.0.0.0", "255.255.255.255"}
 DOC_MAC = re.compile(r"^00[:-]00[:-]5e[:-]00[:-]53[:-][0-9a-f]{2}$", re.IGNORECASE)
 
-# [^\W_] is a letter or digit: an underscore on either side ends an address (host_<address>), as a space does
+# [^\W_] is a letter or digit: an underscore on either side ends an address (host_<address>), as a space does. So a
+# four-part version in a file name (x_<version>_amd64.deb) reads as an address: allow it with --allow
 IPV4 = re.compile(r"(?<![^\W_])(?<!\.)(\d{1,3}(?:\.\d{1,3}){3})(?![^\W_]|\.\d)")
-V6 = r"([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![^\W_]|:)"
+# An address may be followed by a colon (<address>: text), not by one that goes on (:<hex> or ::)
+V6 = (r"((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{1,4}|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{1,4}){0,6}::)"
+      r"(?![^\W_]|:[0-9A-Fa-f:])")
 IPV6 = re.compile(r"(?<![^\W_])(?<![:.])" + V6)
-MAC6 = r"([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![^\W_]|[:-])"
+MAC6 = r"([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![^\W_]|[:-][0-9A-Fa-f:-])"
 MAC = re.compile(r"(?<![^\W_])(?<![:-])" + MAC6)
-# The same after a colon (addr:<address>), which the two above take for a part of the address and so don't match
-IPV6_AFTER_COLON = re.compile(r"(?<![\w:])\w*:" + V6)
-MAC_AFTER_COLON = re.compile(r"(?<![\w:])\w*:" + MAC6)
+# The same after a word and a colon (addr:<address>), which the two above take for a part of the address and so don't
+# match. A word that is all hex digits counts only where no colon comes before it, and for a MAC not two of them
+NOT_HEX = r"(?<=[^\W0-9A-Fa-f])"
+IPV6_AFTER_COLON = re.compile(r"(?:(?<![\w:])|" + NOT_HEX + r")[0-9A-Fa-f]*:" + V6)
+MAC_AFTER_COLON = re.compile(r"(?:(?<![\w:])(?![0-9A-Fa-f]{2}:)|" + NOT_HEX + r")[0-9A-Fa-f]*:" + MAC6)
 
 # (category, regex, redact): redact=True prints only the first characters, so a CI log never repeats a secret.
 PATTERNS = [
@@ -49,12 +54,14 @@ PATTERNS = [
     # A token starts a word: not "ops_" inside an identifier (a test named ..._stops_the_build_...)
     ("1password-token", re.compile(r"(?<![0-9A-Za-z_])ops_[0-9A-Za-z_-]{20,}"), True),
     ("aws-access-key", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"), True),
-    ("proxmox-token", re.compile(r"[\w.-]+@[\w.-]+![\w.-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
-     True),
+    # (from a word's start only: a binary file's long lines would take minutes otherwise)
+    ("proxmox-token", re.compile(r"(?<![\w.-])[\w.-]+@[\w.-]+![\w.-]+="
+                                 r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), True),
     # An authenticator's enrolment URL, or an app's export of several: its secret makes every code. A value that looks
     # like one only, not a placeholder ({secret}, SECRET_HERE)
-    ("otpauth-secret", re.compile(r"otpauth(?:://[^\s\"'<>]*[?&]secret=[A-Z2-7]{16,}|"
-                                  r"-migration://[^\s\"'<>]*[?&]data=[0-9A-Z%+/=_-]{16,})", re.IGNORECASE), True),
+    ("otpauth-secret", re.compile(r"otpauth(?:://[^\"'<>]{0,300}?(?:[?&]|&amp;)secret=[A-Z2-7]{16,}|"
+                                  r"-migration://[^\"'<>]{0,300}?(?:[?&]|&amp;)data=[0-9A-Z%+/=_-]{16,})",
+                                  re.IGNORECASE), True),
     ("jwt", re.compile(r"eyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}"), True),
 ]
 
@@ -168,10 +175,15 @@ def tree_files(root):
     return files
 
 
-def text_of(data):
-    """Bytes as text to scan, NULs dropped: UTF-16 text reads as itself, and a binary file is scanned like any other
-    (git log --text shows --history its bytes too)."""
-    return data.replace(b"\0", b"").decode("utf-8", "replace")
+def scan_bytes(line, site, allow):
+    """scan_line for one line of a file, its line end dropped. One with NULs is read twice: without them (UTF-16 text)
+    and with a space for each (a binary's strings, which would otherwise run into each other)."""
+    line, seen = line.rstrip(b"\r\n\0"), set()
+    for gap in (b"", b" ") if b"\0" in line else (b"",):
+        for found in scan_line(line.replace(b"\0", gap).decode("utf-8", "replace"), site, allow):
+            if found not in seen:
+                seen.add(found)
+                yield found
 
 
 def scan_tree(root, site, allow, skip):
@@ -187,21 +199,25 @@ def scan_tree(root, site, allow, skip):
             hits += 1
             continue
         rel = os.path.relpath(path, root)
-        for n, line in enumerate(text_of(data).splitlines(), 1):
-            for cat, text, redact in scan_line(line, site, allow):
+        for n, line in enumerate(data.split(b"\n"), 1):
+            for cat, text, redact in scan_bytes(line, site, allow):
                 print(f"{rel}:{n}: {cat}: {show(text, redact)}")
                 hits += 1
     return hits
 
 
 def without_signature(lines):
-    """A tag object's lines without the base64 of the signature that ends it (which holds no text, but whose armour
-    lines read as key material). Only a block that is the object's last thing; its other lines, a PGP armour header
-    say, are kept, and so is everything if it isn't one."""
-    begin = [i for i, line in enumerate(lines) if re.match(r"-----BEGIN (SSH|PGP) SIGNATURE-----\Z", line)]
-    if not begin or not re.match(r"-----END (SSH|PGP) SIGNATURE-----\Z", lines[-1]):
+    """A tag object's lines (bytes) without the SSH signature that ends it: base64 with no text in it, whose armour
+    lines read as key material. Anything else that looks like a signature (a PGP one too) is kept, and so reported."""
+    begin, end = (b"-----%s SSH SIGNATURE-----" % w for w in (b"BEGIN", b"END"))   # as built, no armour line itself
+    if lines[-1] != end or begin not in lines:
         return lines
-    return lines[:begin[-1]] + [x for x in lines[begin[-1] + 1:-1] if not re.match(r"[0-9A-Za-z+/=]*\Z", x)]
+    at = len(lines) - 1 - lines[::-1].index(begin)
+    block = lines[at + 1:-1]
+    if not block or not block[0].startswith(b"U1NIU0lH") or \
+            not all(re.fullmatch(rb"[0-9A-Za-z+/]+=*", x) for x in block):
+        return lines
+    return lines[:at]
 
 
 def scan_tags(root, site, allow):
@@ -213,17 +229,16 @@ def scan_tags(root, site, allow):
             die(f"scan-site-data: git {args[0]} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
         return r.stdout
     hits = 0
-    for ref in text_of(git("for-each-ref", "--format=%(objecttype) %(objectname) %(refname:strip=2)",
-                           "refs/tags")).splitlines():
-        kind, oid, name = ref.split(" ", 2)
+    for ref in git("for-each-ref", "--format=%(objecttype) %(objectname) %(refname:strip=2)", "refs/tags").splitlines():
+        kind, oid, name = ref.split(b" ", 2)
         lines = [name]
-        while kind == "tag":
-            obj = text_of(git("cat-file", "tag", oid)).splitlines()
+        while kind == b"tag":
+            obj = git("cat-file", "tag", oid.decode()).rstrip(b"\n").split(b"\n")
             lines += without_signature(obj)
             oid, kind = obj[0].split()[1], obj[1].split()[1]   # "object <id>", "type <type>": git's own first two
         for line in lines:
-            for cat, text, redact in scan_line(line, site, allow):
-                print(f"tag {name}: {cat}: {show(text, redact)}")
+            for cat, text, redact in scan_bytes(line, site, allow):
+                print(f"tag {name.decode('utf-8', 'replace')}: {cat}: {show(text, redact)}")
                 hits += 1
     return hits
 
@@ -243,11 +258,10 @@ def scan_history(root, site, allow):
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, env=dict(os.environ, GIT_ATTR_NOSYSTEM="1"))
     hits, commit = 0, "?"
     for raw in proc.stdout:
-        line = text_of(raw).rstrip("\n")
-        if line.startswith(mark):
-            commit = line.split()[1][:12]
+        if raw.startswith(mark.encode()):
+            commit = raw.split()[1][:12].decode()
             continue
-        for cat, text, redact in scan_line(line, site, allow):
+        for cat, text, redact in scan_bytes(raw, site, allow):
             print(f"history {commit}: {cat}: {show(text, redact)}")
             hits += 1
     if proc.wait() != 0:

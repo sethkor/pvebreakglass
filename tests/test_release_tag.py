@@ -111,7 +111,8 @@ class VerifyReleaseTag(unittest.TestCase):
         bin_ = os.path.join(os.path.dirname(self.d), "bin")
         os.mkdir(bin_)
         with open(os.path.join(bin_, "gpg"), "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\necho '[GNUPG:] GOODSIG 0123456789ABCDEF t'\necho '[GNUPG:] TRUST_ULTIMATE 0 pgp'\n")
+            f.write("#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] NEWSIG'\n"
+                    "echo '[GNUPG:] GOODSIG 0123456789ABCDEF t'\necho '[GNUPG:] TRUST_ULTIMATE 0 pgp'\n")
         os.chmod(os.path.join(bin_, "gpg"), 0o755)
         env = ENV | {"PATH": f"{bin_}:{os.environ['PATH']}"}
         plain = subprocess.run(["git", "-C", self.d, "verify-tag", "v0.1.0"], env=env, capture_output=True, check=False)
