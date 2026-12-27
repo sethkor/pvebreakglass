@@ -178,7 +178,7 @@ case $cmd in sign|run|status) read_nodes;; esac
 case $cmd in
   sign)
     code=${1:-}
-    if (( ! $# )) && [[ ! -t 0 ]]; then IFS= read -r code || true; fi
+    if (( ! $# )) && [[ ! -t 0 ]]; then IFS= read -r -t 60 code || true; fi   # not for ever, on a silent pipe
     if (( $# )) || [[ ! -t 0 ]]; then
       [[ $code =~ ^[0-9]{6}$ ]] || die "usage: bg.sh sign [<6-digit code>] (without it: asked for, or read from stdin)"
     fi

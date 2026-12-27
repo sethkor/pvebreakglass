@@ -9,6 +9,7 @@ import pty
 import shutil
 import subprocess
 import tempfile
+import termios
 import textwrap
 import time
 import unittest
@@ -148,11 +149,9 @@ FAKE_SSH = textwrap.dedent(r"""
 
 # Every sleep returns after at most 0.2 s, as one does whose clock stopped while the computer was asleep, and is logged
 FAKE_SLEEP = textwrap.dedent("""
-    #!/usr/bin/env python3
-    import os, sys, time
-    with open(os.environ["FAKE_STATE"] + "/sleeps", "a") as f:
-        f.write(sys.argv[1] + "\\n")
-    time.sleep(min(float(sys.argv[1]), 0.2 if float(sys.argv[1]) >= 1 else 0.01))
+    #!/bin/sh
+    echo "$1" >> "$FAKE_STATE/sleeps"
+    case $1 in 0.*) exec /bin/sleep 0.01;; *) exec /bin/sleep 0.2;; esac
 """).lstrip()
 
 
@@ -183,6 +182,22 @@ class Session(unittest.TestCase):
         kw = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
         return subprocess.run(["bash", str(BG), *args], env=self.env(**env), capture_output=True, text=True,
                               check=False, timeout=60, **kw)
+
+    def typed(self, keys, **env):
+        """bg.sh sign in a terminal where `keys` were typed: (exit status, stderr)."""
+        main, sub = pty.openpty()
+        self.addCleanup(os.close, main)
+        attrs = termios.tcgetattr(sub)
+        attrs[3] &= ~termios.ECHO   # on macOS read -s waits until the echo is read, and nothing here reads it
+        termios.tcsetattr(sub, termios.TCSANOW, attrs)
+        p = subprocess.Popen(["bash", str(BG), "sign"], env=self.env(**env), stdin=sub, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        os.close(sub)
+        os.write(main, keys)
+        err = p.communicate(timeout=60)[1]
+        return p.returncode, err
 
     def ok(self, *args, **kw):
         r = self.bg(*args, **kw)
@@ -224,16 +239,26 @@ class Session(unittest.TestCase):
         self.assertEqual(self.sent(), ["123456"])
 
     def test_the_code_asked_for_in_a_terminal(self):
-        main, sub = pty.openpty()
-        self.addCleanup(os.close, main)
-        p = subprocess.Popen(["bash", str(BG), "sign"], env=self.env(), stdin=sub, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True)
-        os.close(sub)
-        os.write(main, b"123456\n")
-        err = p.communicate(timeout=60)[1]
-        self.assertEqual(p.returncode, 0, err)
+        rc, err = self.typed(b"123456\n")
+        self.assertEqual(rc, 0, err)
         self.assertIn("6-digit code: ", err)
         self.assertEqual(self.sent(), ["123456"])
+
+    def test_a_bad_code_typed_is_never_sent(self):
+        rc, err = self.typed(b"12345\n")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("nothing was sent", err)
+        self.assertEqual((self.sent(), [c["cmd"] for c in self.log()]), ([], [["ping"]]))
+
+    def test_no_code_is_asked_for_when_no_node_answers(self):
+        rc, err = self.typed(b"123456\n", FAKE_REFUSES="node1,node2")
+        self.assertEqual(rc, 2, err)
+        self.assertNotIn("6-digit code: ", err)
+
+    def test_through_a_relay(self):
+        self.ok("sign", "123456", BG_SIGN_VIA="relay")
+        self.assertEqual([(c["dest"], c["cmd"][:3]) for c in self.log()],
+                         [("relay", ["sign", "123456", "ssh-ed25519"])])
 
     def test_a_bad_code_is_never_sent(self):
         for args, stdin in ((("sign", "12345"), None), (("sign", ""), None), (("sign",), None),
@@ -361,11 +386,11 @@ class Session(unittest.TestCase):
     def test_the_watcher_goes_by_the_wall_clock(self):
         """Sleeps that end early or late (a computer that slept) neither close a master early nor leave it open."""
         self.program("sleep", FAKE_SLEEP)
-        self.ok("sign", "123456", FAKE_VALID="6")
+        self.ok("sign", "123456", FAKE_VALID="15")
         self.ok("run", "node1", "true")
         time.sleep(1)
         self.assertTrue((self.dir / "node1").exists())
-        for _ in range(100):
+        for _ in range(300):
             if not (self.dir / "node1").exists():
                 break
             time.sleep(0.1)
@@ -377,8 +402,12 @@ class Session(unittest.TestCase):
         self.program("sleep", FAKE_SLEEP)
         self.ok("sign", "123456")
         self.ok("run", "node1", "true")
-        time.sleep(1)
-        slept = [float(x) for x in (self.state / "sleeps").read_text().split()]
+        log, slept = self.state / "sleeps", []
+        for _ in range(100):
+            slept = [float(x) for x in log.read_text().split()] if log.exists() else []
+            if len(slept) > 1:
+                break
+            time.sleep(0.1)
         self.assertGreater(len(slept), 1)
         self.assertLessEqual(max(slept), 15)
 

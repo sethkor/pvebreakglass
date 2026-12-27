@@ -50,7 +50,7 @@ sequenceDiagram
   participant S as node1 (signer)
   participant A as Announcements
   participant N as node2
-  U->>C: bg.sh sign 123456
+  U->>C: bg.sh sign (and the code)
   C->>S: ping (signing key, forced command)
   C->>C: new throwaway key pair
   C->>S: sign 123456 + throwaway public key
@@ -64,7 +64,7 @@ sequenceDiagram
 
 1. Each **client** (your laptop) has a dedicated SSH key whose line in root's `authorized_keys` on the nodes runs
    `pvebreakglass sign` as a forced command. That key can ask for a certificate and nothing else.
-2. `bg.sh sign <code>` finds a node that answers, makes a throwaway key pair and sends the node the code and the
+2. `bg.sh sign` finds a node that answers, makes a throwaway key pair and sends the node the code and the
    throwaway public key.
 3. The node checks the request came from an allowed network (`CLIENT_NETS`), that you aren't locked out, and that the
    code is right and hasn't been used. It then signs the throwaway key with the cluster's CA: principal `root`, valid
@@ -367,9 +367,9 @@ bg.sh dir                     # the state directory in use (BG_DIR); the key is 
 - **`sign`** pings the nodes in `BG_NODES` order and asks the first that answers. If none answers, your code isn't
   spent, and it shows what each one said. A refusal is final: it doesn't try the code on another node. It also refuses
   to spend a second code while the certificate in hand is still valid.
-  - **Where the code comes from:** in a terminal, `bg.sh sign` asks for it, once a node has answered; with a pipe or a
-    file on stdin, it reads it from there; `bg.sh sign 123456` works too, but every local user can see an argument in
-    `ps` until the code is used ([Limits](#limits)).
+  - **Where the code comes from:** in a terminal, `bg.sh sign` asks for it, once a node has answered (at once with
+    `BG_SIGN_VIA`); with a pipe or a file on stdin, it reads it from there; `bg.sh sign 123456` works too, but every
+    local user can see an argument in `ps` until the code is used ([Limits](#limits)).
 - **`run`** needs a command: there are no interactive shells through `bg.sh`. The first `run` to a node opens a
   **master connection** (SSH multiplexing, `ControlMaster`) whose own session just sleeps until the certificate
   expires; every later `run` to that node goes through it without logging in again.
@@ -381,7 +381,8 @@ bg.sh dir                     # the state directory in use (BG_DIR); the key is 
     `BG_FORCE=1` opens another anyway.
 - **At expiry** a watcher started with each master closes it, even with a command still running through it: plan
   root work to finish before the hour is up. If your computer was asleep at expiry, it closes within 15 seconds of
-  waking. The next `run` after expiry closes every master and asks you to sign again, and so does `sign`.
+  waking. The next `run` after expiry closes every master and asks you to sign again; `sign` closes them too, before
+  it makes a new certificate.
 - **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
   for anything running as your user.
 - `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
@@ -730,8 +731,9 @@ lockout aren't counted, but one wrong code just after it ends starts it again), 
 Shell, which clears the count. `pvebreakglass status` shows the state.
 
 **"no node answered ... the code isn't spent".** `bg.sh sign` couldn't run `ping` on any node with the signing key.
-Try `ssh -o IdentitiesOnly=yes -i <key> root@node1.example.org ping` yourself: an unknown host key, a wrong
-key, a `from=` that doesn't match your address, or a node that's down all show up there.
+The lines after it give each node's reason. If one isn't clear, try `ssh -o IdentitiesOnly=yes -i <key>
+root@node1.example.org ping` yourself: an unknown host key, a wrong key, a `from=` that doesn't match your address, or
+a node that's down all show up there.
 
 **"203.0.113.7 is outside 192.0.2.0/24".** The node saw your connection come from an address not in `CLIENT_NETS`
 (NAT or a VPN can change it). Fix `CLIENT_NETS` on every node, or connect from an allowed network.
@@ -769,7 +771,7 @@ From the new release, sign in with break-glass first, since root has no password
 `setup.sh` with every node, bg.sh's key and no `--config`, which leaves each node's config as it is:
 
 ```sh
-bg.sh sign 123456
+bg.sh sign
 ./setup.sh --identity "$(bg.sh dir)/k" --domain example.org node1 node2 node3
 ```
 
