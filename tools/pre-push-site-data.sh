@@ -30,6 +30,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 top=$(git rev-parse --show-toplevel) || exit 1
 deny=${PVEBREAKGLASS_DENYLIST:-$HOME/.config/pvebreakglass/denylist}
 [ -r "$deny" ] || { echo "pre-push: no denylist at $deny; push refused" >&2; exit 1; }
+# One with no pattern would find nothing of the site's and still call the push clean
+grep -Eqv '^[[:space:]]*(#|$)' "$deny" || {
+  echo "pre-push: $deny holds no pattern (only comments or blank lines); push refused" >&2; exit 1; }
 zero=0000000000000000000000000000000000000000
 # Empty, not an error, on an unborn HEAD (an orphan branch): then only a tag can pass
 head=$(git rev-parse -q --verify HEAD)
@@ -116,8 +119,7 @@ while read -r _lref lsha rref _rsha; do
   esac
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
   # As scan_site_data.py's --history: --text (above), --cc for a merge's own changes, and the user's git config
-  # (color, an external diff, textconv) can't change what's scanned. NULs stripped: the scan would skip a log.txt
-  # holding one as binary.
+  # (color, an external diff, textconv) can't change what's scanned. NULs stripped, as the scan does itself.
   if ! gitlog -p --cc --no-color --no-ext-diff --no-textconv \
       --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
     rc=1; continue

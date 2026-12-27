@@ -12,6 +12,7 @@ import argparse
 import ipaddress
 import os
 import re
+import secrets
 import subprocess
 import sys
 
@@ -24,9 +25,15 @@ SHARED_V4 = ipaddress.ip_network((0x64400000, 10))   # RFC 6598 carrier-grade NA
 ALLOWED_V4_TEXT = {"0.0.0.0", "255.255.255.255"}
 DOC_MAC = re.compile(r"^00[:-]00[:-]5e[:-]00[:-]53[:-][0-9a-f]{2}$", re.IGNORECASE)
 
-IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w]|\.\d)")
-IPV6 = re.compile(r"(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])")
-MAC = re.compile(r"(?<![\w:-])([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![\w:-])")
+# [^\W_] is a letter or digit: an underscore on either side ends an address (host_<address>), as a space does
+IPV4 = re.compile(r"(?<![^\W_])(?<!\.)(\d{1,3}(?:\.\d{1,3}){3})(?![^\W_]|\.\d)")
+V6 = r"([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![^\W_]|:)"
+IPV6 = re.compile(r"(?<![^\W_])(?<![:.])" + V6)
+MAC6 = r"([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![^\W_]|[:-])"
+MAC = re.compile(r"(?<![^\W_])(?<![:-])" + MAC6)
+# The same after a colon (addr:<address>), which the two above take for a part of the address and so don't match
+IPV6_AFTER_COLON = re.compile(r"(?<![\w:])\w*:" + V6)
+MAC_AFTER_COLON = re.compile(r"(?<![\w:])\w*:" + MAC6)
 
 # (category, regex, redact): redact=True prints only the first characters, so a CI log never repeats a secret.
 PATTERNS = [
@@ -44,6 +51,10 @@ PATTERNS = [
     ("aws-access-key", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"), True),
     ("proxmox-token", re.compile(r"[\w.-]+@[\w.-]+![\w.-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
      True),
+    # An authenticator's enrolment URL, or an app's export of several: its secret makes every code. A value that looks
+    # like one only, not a placeholder ({secret}, SECRET_HERE)
+    ("otpauth-secret", re.compile(r"otpauth(?:://[^\s\"'<>]*[?&]secret=[A-Z2-7]{16,}|"
+                                  r"-migration://[^\s\"'<>]*[?&]data=[0-9A-Z%+/=_-]{16,})", re.IGNORECASE), True),
     ("jwt", re.compile(r"eyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}"), True),
 ]
 
@@ -99,14 +110,13 @@ def scan_line(line, site, allow):
         cat = ipv4_finding(m.group(1))
         if cat:
             found.append((cat, m.group(1), False))
-    for m in IPV6.finditer(line):
-        cat = ipv6_finding(m.group(1))
-        if cat:
-            found.append((cat, m.group(1), False))
-    for m in MAC.finditer(line):
-        cat = mac_finding(m.group(1))
-        if cat:
-            found.append((cat, m.group(1), False))
+    for finding, plain, after_colon in ((ipv6_finding, IPV6, IPV6_AFTER_COLON), (mac_finding, MAC, MAC_AFTER_COLON)):
+        ends = set()   # where one was found whole: its own tail after a colon isn't another
+        for m in (*plain.finditer(line), *after_colon.finditer(line)):
+            cat = finding(m.group(1))
+            if cat and m.end(1) not in ends:
+                ends.add(m.end(1))
+                found.append((cat, m.group(1), False))
     for cat, rx, redact in PATTERNS:
         for m in rx.finditer(line):
             found.append((cat, m.group(0), redact))
@@ -158,6 +168,12 @@ def tree_files(root):
     return files
 
 
+def text_of(data):
+    """Bytes as text to scan, NULs dropped: UTF-16 text reads as itself, and a binary file is scanned like any other
+    (git log --text shows --history its bytes too)."""
+    return data.replace(b"\0", b"").decode("utf-8", "replace")
+
+
 def scan_tree(root, site, allow, skip):
     hits = 0
     for path in sorted(tree_files(root)):
@@ -170,31 +186,65 @@ def scan_tree(root, site, allow, skip):
             print(f"{path}: can't read: {e.strerror}", file=sys.stderr)
             hits += 1
             continue
-        if b"\0" in data[:8192]:
-            continue   # binary
         rel = os.path.relpath(path, root)
-        for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+        for n, line in enumerate(text_of(data).splitlines(), 1):
             for cat, text, redact in scan_line(line, site, allow):
                 print(f"{rel}:{n}: {cat}: {show(text, redact)}")
                 hits += 1
     return hits
 
 
+def without_signature(lines):
+    """A tag object's lines without the base64 of the signature that ends it (which holds no text, but whose armour
+    lines read as key material). Only a block that is the object's last thing; its other lines, a PGP armour header
+    say, are kept, and so is everything if it isn't one."""
+    begin = [i for i, line in enumerate(lines) if re.match(r"-----BEGIN (SSH|PGP) SIGNATURE-----\Z", line)]
+    if not begin or not re.match(r"-----END (SSH|PGP) SIGNATURE-----\Z", lines[-1]):
+        return lines
+    return lines[:begin[-1]] + [x for x in lines[begin[-1] + 1:-1] if not re.match(r"[0-9A-Za-z+/=]*\Z", x)]
+
+
+def scan_tags(root, site, allow):
+    """Every tag's name, and an annotated one's whole object (tagger, message; a tag of a tag's too): git log shows
+    neither."""
+    def git(*args):
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, check=False)
+        if r.returncode != 0:
+            die(f"scan-site-data: git {args[0]} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
+        return r.stdout
+    hits = 0
+    for ref in text_of(git("for-each-ref", "--format=%(objecttype) %(objectname) %(refname:strip=2)",
+                           "refs/tags")).splitlines():
+        kind, oid, name = ref.split(" ", 2)
+        lines = [name]
+        while kind == "tag":
+            obj = text_of(git("cat-file", "tag", oid)).splitlines()
+            lines += without_signature(obj)
+            oid, kind = obj[0].split()[1], obj[1].split()[1]   # "object <id>", "type <type>": git's own first two
+        for line in lines:
+            for cat, text, redact in scan_line(line, site, allow):
+                print(f"tag {name}: {cat}: {show(text, redact)}")
+                hits += 1
+    return hits
+
+
 def scan_history(root, site, allow):
-    """Every commit on every ref: author, committer, message and the whole patch (removed lines too)."""
+    """Every commit on every ref: author, committer, message and the whole patch (removed lines too), and every tag."""
     if not is_git(root):
         die(f"scan-site-data: --history: {root} isn't a git work tree")
     # --text and --cc: a branch's .gitattributes (-diff, binary) mustn't hide old patches, and merges show theirs.
     # core.attributesFile=/dev/null and GIT_ATTR_NOSYSTEM: neither the user's global attributes (*.lock binary) nor
     # the system-wide attributes file ($(prefix)/etc/gitattributes) can hide a patch either
+    # What starts a commit's entry is random, so a line of a message or a file can't pass for one and go unscanned
+    mark = f"@@scan-commit-{secrets.token_hex(16)} "
     cmd = ["git", "-C", root, "-c", "core.attributesFile=/dev/null", "log", "--all", "-p", "--text", "--cc",
            "--no-color", "--no-ext-diff", "--no-textconv",
-           "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
+           f"--format={mark}%H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, env=dict(os.environ, GIT_ATTR_NOSYSTEM="1"))
     hits, commit = 0, "?"
     for raw in proc.stdout:
-        line = raw.decode("utf-8", "replace").rstrip("\n")
-        if line.startswith("@@scan-commit "):
+        line = text_of(raw).rstrip("\n")
+        if line.startswith(mark):
             commit = line.split()[1][:12]
             continue
         for cat, text, redact in scan_line(line, site, allow):
@@ -202,7 +252,7 @@ def scan_history(root, site, allow):
             hits += 1
     if proc.wait() != 0:
         die("scan-site-data: git log failed")
-    return hits
+    return hits + scan_tags(root, site, allow)
 
 
 def main():
@@ -212,7 +262,8 @@ def main():
                     "allowed), MACs, PEM and SSH key material, tokens, and the site's own patterns.")
     ap.add_argument("path", nargs="?", default=".", help="tree to scan (default: .); a git work tree scans its "
                     "tracked and untracked, not-ignored files")
-    ap.add_argument("--history", action="store_true", help="also scan every commit on every ref (git log --all -p)")
+    ap.add_argument("--history", action="store_true", help="also scan every commit on every ref (git log --all -p) "
+                    "and every tag's name and message")
     ap.add_argument("--denylist", action="append", default=[], metavar="FILE",
                     help="site patterns, one case-insensitive Python regex per line (# comments); keep this file "
                          "outside the repo. Repeatable; also $PVEBREAKGLASS_SCAN_DENYLIST")

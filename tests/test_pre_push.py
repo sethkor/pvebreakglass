@@ -284,6 +284,15 @@ class PrePushSiteData(unittest.TestCase):
         self.assertNotIn("ambiguous", out)
         self.assertRefused([("refs/heads/side", self.side)], "isn't this checkout's HEAD")
 
+    def test_a_denylist_with_no_pattern_is_refused(self):
+        for text in ("", "\n", "# only a comment\n\n   # and another\n"):
+            with self.subTest(text=text):
+                with open(self.deny, "w", encoding="utf-8") as f:
+                    f.write(text)
+                r = self.hook("refs/heads/main", self.main, "refs/heads/main")
+                self.assertEqual(r[0], 1, r)
+                self.assertIn("holds no pattern", r[1])
+
     def test_a_deletion_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", ZERO))
         self.assertEqual(code, 0, out)
