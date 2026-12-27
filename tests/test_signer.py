@@ -45,8 +45,8 @@ class TotpTest(unittest.TestCase):
 
 
 def enrolled(cfg):
-    """Puts the RFC's published test secret where `enrol` would put a real one."""
-    pathlib.Path(cfg.totp_file).write_text(RFC_SECRET + "\n")
+    """Puts the RFC's published test secret where `enrol` would put a real one, written as it writes it."""
+    pbg.write_private(cfg.totp_file, RFC_SECRET + "\n")
 
 
 class CodeCheckTest(unittest.TestCase):
