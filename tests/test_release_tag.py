@@ -100,6 +100,33 @@ class VerifyReleaseTag(unittest.TestCase):
         self.tag("v0.1.0", key="other")
         self.assertRefused("v0.1.0", "isn't signed by a key in")
 
+    def test_a_pgp_signature_never_counts(self):
+        """git takes it from the keyring of whoever runs this: here, a gpg on PATH that says any signature is good."""
+        self.tag("v0.1.0", sign="annotated")
+        begin, end = ("-" * 5 + w + " PGP SIGNATURE" + "-" * 5 for w in ("BEGIN", "END"))
+        body = self.git("cat-file", "tag", "v0.1.0") + f"\n{begin}\n\niQ==\n{end}\n"
+        oid = subprocess.run(["git", "-C", self.d, "hash-object", "-t", "tag", "-w", "--stdin"], input=body, check=True,
+                             env=ENV, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", "refs/tags/v0.1.0", oid)
+        bin_ = os.path.join(os.path.dirname(self.d), "bin")
+        os.mkdir(bin_)
+        with open(os.path.join(bin_, "gpg"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] NEWSIG'\n"
+                    "echo '[GNUPG:] GOODSIG 0123456789ABCDEF t'\necho '[GNUPG:] TRUST_ULTIMATE 0 pgp'\n")
+        os.chmod(os.path.join(bin_, "gpg"), 0o755)
+        env = ENV | {"PATH": f"{bin_}:{os.environ['PATH']}"}
+        plain = subprocess.run(["git", "-C", self.d, "verify-tag", "v0.1.0"], env=env, capture_output=True, check=False)
+        self.assertEqual(plain.returncode, 0, plain.stderr)      # git alone takes it
+        r = subprocess.run(["bash", VERIFY, "v0.1.0", self.signers, "main"], cwd=self.d, env=env, capture_output=True,
+                           text=True, check=False)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("isn't signed by a key in", r.stderr)
+
+    def test_a_signed_tag_under_another_name_is_refused(self):
+        self.tag("v0.0.9")
+        self.git("update-ref", "refs/tags/v0.1.0", self.git("rev-parse", "refs/tags/v0.0.9"))
+        self.assertRefused("v0.1.0", "its tag object is named 'v0.0.9'")
+
     def test_no_allowed_signer_is_refused(self):
         self.tag("v0.1.0")
         self.allow(text="")

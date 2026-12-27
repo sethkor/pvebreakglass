@@ -136,37 +136,25 @@ class PrePushSiteData(unittest.TestCase):
                 self.assertIn("site-pattern", out)
 
     @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgconf"), "needs gpg")
-    def test_a_pgp_signature_with_armour_headers_passes_when_it_verifies(self):
-        """GnuPG's Comment: and Version: lines inside the block: a signature git verifies passes, its base64 left
-        out of the scan but its armour headers (free text the signature doesn't cover) scanned."""
-        home, empty = os.path.join(self.t, "g"), os.path.join(self.t, "nokeys")
-        for h in home, empty:
-            os.mkdir(h, 0o700)
-            self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=ENV | {"GNUPGHOME": h}, check=False,
-                            capture_output=True)
+    def test_a_pgp_signature_is_refused_even_when_it_verifies(self):
+        """A key in the maintainer's own keyring isn't a release key; the block is scanned whole, so its armour headers
+        (Comment:, free text the signature doesn't cover) are too."""
+        home = os.path.join(self.t, "g")
+        os.mkdir(home, 0o700)
         env = {"GNUPGHOME": home}
-        conf = os.path.join(home, "gpg.conf")
-        with open(conf, "w", encoding="utf-8") as f:
-            f.write("comment pvebreakglass test\nemit-version\n")
+        self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=ENV | env, check=False, capture_output=True)
+        with open(os.path.join(home, "gpg.conf"), "w", encoding="utf-8") as f:
+            f.write(f"comment built at {WORD}\n")
         subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key",
                         "release <release@example.org>", "ed25519", "sign", "never"], env=ENV | env, check=True,
                        capture_output=True)
         self.git("-c", "gpg.format=openpgp", "-c", "user.signingkey=release@example.org", "tag", "-s", "-m",
                  "pvebreakglass v0.1.0", "v0.1.0", self.main, **env)
-        sha = self.git("rev-parse", "refs/tags/v0.1.0")
-        self.assertIn("Comment: pvebreakglass test", self.git("cat-file", "tag", sha))
-        code, out = self.push(("refs/tags/v0.1.0", sha), **env)
-        self.assertEqual(code, 0, out)
-        code, out = self.push(("refs/tags/v0.1.0", sha), GNUPGHOME=empty)
+        self.git("verify-tag", "v0.1.0", **env)                  # git itself takes it
+        code, out = self.push(("refs/tags/v0.1.0", self.git("rev-parse", "refs/tags/v0.1.0")), **env)
         self.assertEqual(code, 1, out)
         self.assertIn("its signature doesn't verify", out)
-        with open(conf, "w", encoding="utf-8") as f:
-            f.write(f"comment built at {WORD}\n")
-        self.git("-c", "gpg.format=openpgp", "-c", "user.signingkey=release@example.org", "tag", "-s", "-m",
-                 "pvebreakglass v0.1.1", "v0.1.1", self.main, **env)
-        sha = self.git("rev-parse", "refs/tags/v0.1.1")
-        self.assertIn(f"Comment: built at {WORD}", self.git("cat-file", "tag", sha))
-        self.assertRefused([("refs/tags/v0.1.1", sha)], "site-pattern", **env)
+        self.assertIn("site-pattern", out)
 
     def test_a_lightweight_tag_on_main_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", self.tag("v0.1.0", self.main)))
@@ -283,6 +271,15 @@ class PrePushSiteData(unittest.TestCase):
         self.assertNotIn("fatal", out)
         self.assertNotIn("ambiguous", out)
         self.assertRefused([("refs/heads/side", self.side)], "isn't this checkout's HEAD")
+
+    def test_a_denylist_with_no_pattern_is_refused(self):
+        for text in ("", "\n", "# only a comment\n\n   # and another\n"):
+            with self.subTest(text=text):
+                with open(self.deny, "w", encoding="utf-8") as f:
+                    f.write(text)
+                r = self.hook("refs/heads/main", self.main, "refs/heads/main")
+                self.assertEqual(r[0], 1, r)
+                self.assertIn("holds no pattern", r[1])
 
     def test_a_deletion_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", ZERO))

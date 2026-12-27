@@ -30,6 +30,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 top=$(git rev-parse --show-toplevel) || exit 1
 deny=${PVEBREAKGLASS_DENYLIST:-$HOME/.config/pvebreakglass/denylist}
 [ -r "$deny" ] || { echo "pre-push: no denylist at $deny; push refused" >&2; exit 1; }
+# One with no pattern would find nothing of the site's and still call the push clean
+grep -Eqv '^[[:space:]]*(#|$)' "$deny" || {
+  echo "pre-push: $deny holds no pattern (only comments or blank lines); push refused" >&2; exit 1; }
 zero=0000000000000000000000000000000000000000
 # Empty, not an error, on an unborn HEAD (an orphan branch): then only a tag can pass
 head=$(git rev-parse -q --verify HEAD)
@@ -54,7 +57,8 @@ fi
 # branch's being pushed: a branch can't allow its own finding
 git show refs/heads/main:tools/site-data-allow >"$tmp/allow" 2>/dev/null || : >"$tmp/allow"
 # main's release keys (.github/allowed_signers), the only SSH keys whose tag signature is taken as one: a branch can't
-# add its own. A PGP signature verifies against your own keyring
+# add its own. A PGP or X.509 signature never verifies here, whatever your keyring holds: a release, and CI's scan of the
+# tags, take only an SSH one
 git show refs/heads/main:.github/allowed_signers >"$tmp/signers" 2>/dev/null || : >"$tmp/signers"
 # --text, as scan_site_data.py's --history: a binary file's bytes are scanned too, not just "Binary files differ", and
 # no .gitattributes (the repo's, a maintainer's global one: *.lock binary, or the system-wide one: GIT_ATTR_NOSYSTEM)
@@ -82,9 +86,9 @@ while read -r _lref lsha rref _rsha; do
       # message) with only its signature's base64 dropped, which the scan would take for key material; a lightweight
       # tag has only its name. The signature is what git takes it to be, from the last line starting as one does (PGP,
       # X.509 or SSH) to the end, and its base64 is dropped only when its one END line is the object's last and `git
-      # verify-tag` verifies it; any other line in it (a PGP armour header such as Comment: or Version:, free text the
+      # verify-tag` verifies it (an SSH one: above); any other line in it (an armour header, free text the
       # signature doesn't cover) is still scanned. A tag with such a line that fails either is refused (a key not in
-      # main's allowed_signers, a PGP key not in your keyring, text after or between END lines, or a made-up block in
+      # main's allowed_signers, a PGP signature, text after or between END lines, or a made-up block in
       # an unsigned tag's message) and scanned in full. The BEGIN line is found before NULs are stripped (as for the
       # log), so a NUL can't make a line look like one to the scan
       if ! { rm -rf "$tmp/tag" "$tmp/verify" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
@@ -96,9 +100,10 @@ while read -r _lref lsha rref _rsha; do
           if [ -n "$n" ] && { ! git cat-file tag "$lsha" | tr -d '\000' | awk -v n="$n" '
                 { l = $0 } NR > n && /^-----END / { e++; at = NR }
                 END { exit !(e == 1 && at == NR && l ~ /^-----END [A-Z ]+-----$/) }' ||
-              ! git -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag "$lsha" >/dev/null 2>"$tmp/verify"; }; then
+              ! git -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false \
+                -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag "$lsha" >/dev/null 2>"$tmp/verify"; }; then
             echo "pre-push: $rref: its signature doesn't verify (an SSH key in your local main's" \
-              ".github/allowed_signers: update main if yours was just added; a PGP key in your keyring) or doesn't" \
+              ".github/allowed_signers, nothing else: update main if yours was just added) or doesn't" \
               "end the tag; refused, and scanned whole" >&2
             # git's own reason (gpg missing, a key not allowed, an expired one), when verify-tag ran
             if [ -s "$tmp/verify" ]; then
@@ -116,13 +121,17 @@ while read -r _lref lsha rref _rsha; do
   esac
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
   # As scan_site_data.py's --history: --text (above), --cc for a merge's own changes, and the user's git config
-  # (color, an external diff, textconv) can't change what's scanned. NULs stripped: the scan would skip a log.txt
-  # holding one as binary.
+  # (color, an external diff, textconv) can't change what's scanned. NULs
+  # stripped (UTF-16 text) and, if there were any, again as spaces (a binary's strings, which would run together).
   if ! gitlog -p --cc --no-color --no-ext-diff --no-textconv \
       --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
     rc=1; continue
   fi
   tr -d '\000' <"$tmp/raw" >"$tmp/commits/log.txt" || { rc=1; continue; }
+  rm -f "$tmp/commits/log-nuls.txt"
+  if ! cmp -s "$tmp/raw" "$tmp/commits/log.txt"; then
+    tr '\000' ' ' <"$tmp/raw" >"$tmp/commits/log-nuls.txt" || { rc=1; continue; }
+  fi
   scan --denylist "$deny" --allow "$tmp/allow" "$top" >&2 || rc=1
   scan --denylist "$deny" --allow "$tmp/allow" "$tmp/commits" >&2 || rc=1
 done
