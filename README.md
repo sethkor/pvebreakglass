@@ -111,8 +111,12 @@ repository at the same time (whoever can change the repository can change its co
 
 ```sh
 git fetch origin tag v$v
-git -c gpg.ssh.allowedSignersFile=YOUR_SIGNERS_FILE verify-tag v$v   # your copy of the key's allowed_signers line
+git -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false \
+  -c gpg.ssh.allowedSignersFile=YOUR_SIGNERS_FILE verify-tag v$v   # your copy of the key's allowed_signers line
 ```
+
+(The three `false` settings make git refuse a PGP or X.509 signature, which it would otherwise check against your own
+keyring instead of that file.)
 
 ## Quick start
 

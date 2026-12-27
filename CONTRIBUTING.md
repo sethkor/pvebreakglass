@@ -38,10 +38,10 @@ When they do open:
 denylist (kept outside the repo, by default `~/.config/pvebreakglass/denylist`). Its header says how to install it.
 A branch must be the checkout's `HEAD`. A release tag (below) passes without `--no-verify` when its commit is already
 on the remote's default branch (fetch first), and its name and the whole tag object (tagger and message included) are
-scanned the same way. Its signature's base64 is left out of the scan only when `git verify-tag` verifies it (an SSH key
-in your local `main`'s `.github/allowed_signers`, so update your `main` first if your key was only just added, or a PGP
-key in your keyring); a PGP signature's armour headers are still scanned. It refuses a tag whose signature doesn't
-verify (showing `git verify-tag`'s own reason), a tag of a tag, and any tag pushed from a coding agent's session.
+scanned the same way. Its signature's base64 is left out of the scan only when `git verify-tag` verifies it with an SSH
+key in your local `main`'s `.github/allowed_signers` (so update your `main` first if your key was only just added). It
+refuses a tag whose signature doesn't verify (showing `git verify-tag`'s own reason), a PGP-signed one included, a tag
+of a tag, and any tag pushed from a coding agent's session.
 
 ## Releasing (maintainers)
 
@@ -71,15 +71,15 @@ The release key is `pvebreakglass-release`, listed in `.github/allowed_signers` 
    commit and publishes the tarball (without `.github/`, `tests/`, `tools/` and the lint config), `SHA256SUMS`, and
    a build provenance attestation of the tarball, attached as `pvebreakglass-vX.Y.Z.tar.gz.sigstore.json` (README.md,
    "Install", says how to check both). Just before publishing it checks that the tag is still the object it verified,
-   and refuses if not (the tag ruleset below covers the seconds after that check). If `main` moved between the tag and
+   and refuses if not (the tag rulesets below cover the seconds after that check). If `main` moved between the tag and
    the run, it refuses: tag the new head with a new version.
 
 Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on
 (it should be), a published release can't be changed at all. Because a release is a Run workflow on `main`, its
 provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify` in README.md checks: a
-release made any other way (a workflow on a pushed branch, say) fails that check. The
-repository's tag rulesets, which let only an admin create, move or delete a tag, are needed too: they keep a tag where
-it is, from before the release is made.
+release made any other way (a workflow on a pushed branch, say) fails that check. The repository's
+tag rulesets, which let only an admin create, move or delete a tag, are needed too: they keep a tag where it is, from
+before the release is made.
 
 Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s format, one key per line:
 `pvebreakglass-release namespaces="git" <public key>`), merged before the first tag it signs, with the key's base64
