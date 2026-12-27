@@ -55,7 +55,7 @@ LOCK_WAIT = 20                                          # seconds a code check w
 REFUSED = 2                                             # check-code's exit status for a code refused (wrong,
                                                         # reused, locked out); 1 is any other failure
 CODE = re.compile(r"^[0-9]{6}\Z")
-DIGITS = re.compile(r"^[0-9]+\Z")
+CURSOR = re.compile(r"^[A-Za-z0-9=;]{1,500}\Z")         # a journal position, as journalctl prints it
 ED25519 = re.compile(r"^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")   # the base64 of an ed25519 public key
 CA_PUB = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}\Z")
 WHAT = re.compile(r"^[A-Za-z][A-Za-z0-9 _()-]{0,63}\Z")   # check-code's action, as announced and logged (no
@@ -124,6 +124,10 @@ class Config:
     @property
     def local_state(self):
         return f"{self.state_dir}/totp-state"
+
+    @property
+    def watch_cursor(self):
+        return f"{self.state_dir}/watch-cursor"
 
 
 def parse_config(text, where="config"):
@@ -220,7 +224,8 @@ def code_counter(secret, code, after, now=None):
 
 def load_state(cfg, now=None):
     """Last used time step and recent wrong codes: the later/union of the shared and the local copy. Wrong codes
-    from before the last enrolment ("since") don't count, whichever node recorded them."""
+    up to "since" (the last enrolment, or the newest wrong code when a correct one cleared the list) don't count,
+    whichever node recorded them."""
     now = time.time() if now is None else now
     st = {"last": 0, "fails": [], "since": 0}
     for f in (cfg.shared_state, cfg.local_state):
@@ -246,6 +251,14 @@ def write_private(path, data):
         f.write(data)
 
 
+def write_local(cfg, path, data):
+    """A file in STATE_DIR, an ordinary filesystem: write and rename, so a crash can't leave half a file."""
+    os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
+    os.chmod(cfg.state_dir, 0o700)
+    write_private(path + ".tmp", data)
+    os.replace(path + ".tmp", path)
+
+
 # --- one invocation: who asked, logging, notification ---------------------------------------------------------------
 
 def _clean(v):
@@ -261,7 +274,7 @@ def markup_escape(t):
 def send_webhook(path, msg):
     """POST {"text": msg} to the URL in `path`: "ok", "none" (no usable URL there) or "failed"."""
     try:
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             url = next((ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")), "")
     except OSError:
         url = ""
@@ -274,8 +287,9 @@ def send_webhook(path, msg):
     cfg = (f'url = "{q(url)}"\nheader = "Content-Type: application/json"\n'
            f'data-raw = "{q(json.dumps({"text": msg}))}"\n')
     try:
-        ok = subprocess.run(["curl", "-fsS", "-m", "20", "-o", "/dev/null", "-K", "-"], input=cfg, text=True,
-                            capture_output=True, timeout=30, check=False).returncode == 0
+        ok = subprocess.run(["curl", "-fsS", "-m", "20", "-o", "/dev/null", "-K", "-"], input=cfg.encode(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                            check=False).returncode == 0
     except (subprocess.TimeoutExpired, OSError):
         ok = False
     return "ok" if ok else "failed"
@@ -308,10 +322,17 @@ class Run:
         sys.exit(status)
 
     def post(self, icon, text):
-        """Log, then announce through the webhook and/or the command. Detective, not a gate: a failure is logged
-        and never stops what it announces."""
+        """Log, then announce through the webhook and/or the command. Detective, not a gate: a failure, of any kind,
+        is logged and never stops what it announces (sign announces a certificate before it hands it over, so a
+        client can't take one and hang up unannounced: an exception here would lose it with its code spent)."""
         msg = f"{icon} pvebreakglass ({os.uname().nodename}): {self.who}: {text}"
         self.log(syslog.LOG_NOTICE, "notify: " + msg)
+        try:
+            self.announce(msg)
+        except Exception as e:   # noqa: BLE001
+            self.log(syslog.LOG_WARNING, f"announcement failed ({type(e).__name__}: {e})")
+
+    def announce(self, msg):
         cfg, sent = self.cfg, False
         if cfg.notify_webhook_file:
             r = send_webhook(cfg.notify_webhook_file, markup_escape(msg))
@@ -321,7 +342,9 @@ class Run:
         if cfg.notify_command:
             sent = True
             try:
-                rc = subprocess.run(list(cfg.notify_command), input=msg, text=True, capture_output=True,
+                # bytes in, output thrown away: what the command prints is never read, so it can't matter
+                rc = subprocess.run(list(cfg.notify_command), input=msg.encode(errors="replace"),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     timeout=30, check=False).returncode
             except (subprocess.TimeoutExpired, OSError) as e:
                 rc = str(e)
@@ -331,17 +354,20 @@ class Run:
             self.log(syslog.LOG_WARNING, "no NOTIFY_WEBHOOK_FILE or NOTIFY_COMMAND set: logged only")
 
     def save_state(self, st):
-        """Both copies; the local one must succeed (else a code could be used twice), the shared one may not."""
-        data = json.dumps(st)
-        os.makedirs(self.cfg.state_dir, mode=0o700, exist_ok=True)
-        os.chmod(self.cfg.state_dir, 0o700)
-        tmp = f"{self.cfg.local_state}.tmp"   # an ordinary filesystem: write and rename, so a crash can't leave
-        write_private(tmp, data)                # half a file (the only replay and lockout record without quorum)
-        os.replace(tmp, self.cfg.local_state)
+        """Both copies. The local one must succeed (else a code could be used twice: it's the only replay and lockout
+        record without quorum); the shared one may not. The shared one is still written when the local one fails, so
+        the other nodes know, and then the local one's OSError is raised."""
+        data, failed = json.dumps(st), None
+        try:
+            write_local(self.cfg, self.cfg.local_state, data)
+        except OSError as e:
+            failed = e
         try:
             write_private(self.cfg.shared_state, data)
         except OSError as e:
-            self.log(syslog.LOG_WARNING, f"shared code state not written ({e.strerror}): no quorum? kept locally")
+            self.log(syslog.LOG_WARNING, f"shared code state not written ({e.strerror}): no quorum?")
+        if failed:
+            raise failed
 
     def totp_secret(self):
         try:
@@ -364,13 +390,19 @@ class Run:
         not spent) rather than hang it."""
         path = self.cfg.lock_file
         d = os.path.dirname(path) or "."
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(d, 0o700)
-        st = os.lstat(d)
+        try:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(d, 0o700)
+            st = os.lstat(d)
+        except OSError as e:
+            self.refuse(f"can't make {d}, LOCK_FILE's directory ({e.strerror}): this code wasn't used")
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
             self.refuse(f"{d} (LOCK_FILE's directory) must be a directory of root's own, mode 700, not a link: "
                         "this code wasn't used")
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except OSError as e:
+            self.refuse(f"can't open the code lock {path} ({e.strerror}): this code wasn't used")
         try:
             deadline = time.monotonic() + LOCK_WAIT
             while True:
@@ -386,30 +418,46 @@ class Run:
         finally:
             os.close(fd)
 
-    def check_code(self, code, what, secret=None):
+    def check_code(self, code, what):
         """The 6-digit authenticator code for `what`, or refuse. Each code works once (and no older one after it),
         and wrong ones count towards the lockout (MAX_FAILS in FAIL_WINDOW), each announced. While locked out,
-        everything is refused, a correct code too, without counting or announcing it."""
-        cfg = self.cfg
-        secret = secret or self.totp_secret()
+        everything is refused, a correct code too, without counting or announcing it.
+
+        Announcements go out after the lock is released: a webhook that's down takes longer than LOCK_WAIT, and would
+        refuse the next request. The state is saved before that, under the lock, so the count and the replay check
+        don't depend on them. If this node can't save it, a correct code is refused too (it could be used again)."""
+        cfg, unsaved = self.cfg, None
         with self.sign_lock():
+            secret = self.totp_secret()   # read under the lock, which enrol holds to replace it
             st = load_state(cfg)
             if len(st["fails"]) >= cfg.max_fails:
                 self.refuse(f"{cfg.max_fails} wrong codes in {cfg.fail_window // 60} min: no codes accepted until "
                             f"{time.strftime('%H:%M', time.localtime(min(st['fails']) + cfg.fail_window))}",
                             self.code_refused)
             c = code_counter(secret, code, st["last"])
+            now = time.time()
             if c is None:
-                st["fails"].append(time.time())
+                st["fails"].append(now)
+            else:
+                # clears the wrong codes this node knows of, on every node: "since" moves up to the newest of them, so
+                # another node's own copy stops counting them. Never past now: a time from a fast clock isn't trusted
+                st["since"] = max([st["since"], *(t for t in st["fails"] if t <= now)])
+                st["last"], st["fails"] = c, []
+            try:
                 self.save_state(st)
-                if len(st["fails"]) >= cfg.max_fails:
-                    self.post("\U0001F6A8", f"{what}: wrong code ({cfg.max_fails} in {cfg.fail_window // 60} min): "
-                                            f"every code refused for {cfg.fail_window // 60} min")
-                else:
-                    self.post("⛔", f"{what}: wrong or reused code ({len(st['fails'])}/{cfg.max_fails})")
-                self.refuse("wrong or already used code", self.code_refused)
-            st["last"], st["fails"] = c, []   # "since" carried over
-            self.save_state(st)
+            except OSError as e:
+                unsaved = f"this node can't save its code state in {cfg.state_dir} ({e.strerror})"
+        if c is None:
+            note = f"; {unsaved}" if unsaved else ""
+            if len(st["fails"]) >= cfg.max_fails:
+                self.post("\U0001F6A8", f"{what}: wrong code ({cfg.max_fails} in {cfg.fail_window // 60} min): "
+                                        f"every code refused for {cfg.fail_window // 60} min{note}")
+            else:
+                self.post("⛔", f"{what}: wrong or reused code ({len(st['fails'])}/{cfg.max_fails}){note}")
+            self.refuse("wrong or already used code", self.code_refused)
+        if unsaved:
+            self.post("❌", f"{what}: refused, {unsaved}")
+            self.refuse(f"{unsaved}, so the code is refused: try another node, with a new code")
 
 
 # --- signing ---------------------------------------------------------------------------------------------------------
@@ -450,29 +498,40 @@ def sign(r, rest):
     ip = client_address(cfg, r.who)
     if isinstance(ip, str):
         r.refuse(ip)
-    secret = r.totp_secret()
+    r.totp_secret()   # refuses before the code is looked at if there's none
     if not os.path.exists(cfg.ca):
         r.refuse("no CA key: run `pvebreakglass install --create-ca` on one node")
-    r.check_code(code, "root certificate", secret)
+    r.check_code(code, "root certificate")
     serial = int(time.time())
     kid = f"{cfg.key_id_prefix}:{r.who}:{serial}"
-    d = tempfile.mkdtemp(prefix="pvebreakglass-sign-")
+    cert, failed = "", ""
     try:
-        with open(f"{d}/k.pub", "w") as f:
-            f.write(f"ssh-ed25519 {key} break-glass\n")
-        p = subprocess.run(cert_args(cfg, kid, serial, ip, f"{d}/k.pub"), stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=30, check=False)
-        if p.returncode != 0:
-            r.post("❌", f"root certificate: signing failed ({p.stderr.strip()[:200]})")
-            sys.exit("pvebreakglass: signing failed")
-        with open(f"{d}/k-cert.pub") as f:
-            cert = f.read()
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+        with tempfile.TemporaryDirectory(prefix="pvebreakglass-sign-", ignore_cleanup_errors=True) as d:
+            with open(f"{d}/k.pub", "w") as f:
+                f.write(f"ssh-ed25519 {key} break-glass\n")
+            p = subprocess.run(cert_args(cfg, kid, serial, ip, f"{d}/k.pub"), stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=30, check=False)
+            if p.returncode != 0:
+                failed = p.stderr.strip() or f"ssh-keygen exit {p.returncode}"
+            else:
+                with open(f"{d}/k-cert.pub") as f:
+                    cert = f.read()
+    except (OSError, subprocess.SubprocessError) as e:   # no ssh-keygen, a timeout, a full /tmp
+        failed = f"{type(e).__name__}: {e}"
+    if failed or not cert:
+        r.post("❌", f"root certificate: signing failed ({(failed or 'an empty certificate')[:200]})")
+        sys.exit("pvebreakglass: signing failed (the code is used up; the node's journal says why)")
     until = time.strftime("%H:%M", time.localtime(serial + cfg.cert_minutes * 60))
     r.post("\U0001F513", f"root certificate issued, valid until {until}, from {ip} only (serial {serial}); "
                          "each login with it is announced")
     sys.stdout.write(cert)
+
+
+def masked(word):
+    """A client's word as logged: every run of digits masked, whatever the command and however it's quoted or typed
+    ('123 456', 123-456, 12345o), since an unspent code mustn't reach the journal, which more than root can read. Only
+    the key type and a well-formed public key are shown as they are."""
+    return word if word == "ssh-ed25519" or ED25519.match(word) else re.sub(r"\d+", "******", word)
 
 
 def serve(opts, env=None):
@@ -513,11 +572,11 @@ def serve(opts, env=None):
         if args[:1] and args[0].startswith("by="):
             r.refuse("by= is accepted only from a relay's key (sign --relay)")
         r.who = f"{name}@{client}"
-    # any 6-digit word is masked, whatever the command: a typo or a malformed relay request mustn't put an unspent
-    # code in the journal, which more than root can read
-    shown = ["******" if DIGITS.match(a) else a for a in args]   # "123 456", as apps show a code, too
-    r.log(syslog.LOG_NOTICE, "run: " + shlex.join(shown))
+    r.log(syslog.LOG_NOTICE, "run: " + shlex.join(map(masked, args)))
     if args == ["ping"]:
+        ip = client_address(r.cfg, r.who)   # refused as sign would: found out before a code is spent
+        if isinstance(ip, str):
+            r.refuse(ip)
         print(f"{os.uname().nodename} ok, pvebreakglass {VERSION}")
     elif args[:1] == ["sign"]:
         sign(r, args[1:])
@@ -574,9 +633,11 @@ def enrol(cfg):
     else:
         sys.exit("not saved: no matching code")
     os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
-    replaced = os.path.exists(cfg.totp_file)
-    write_private(cfg.totp_file, secret + "\n")
-    r.save_state({"last": c, "fails": [], "since": time.time()})
+    print("Saving it. If this fails, nothing has changed: delete the new entry from your app.")
+    with r.sign_lock():   # so a code being checked on this node can't write the old state back over this one
+        replaced = os.path.exists(cfg.totp_file)
+        r.save_state({"last": c, "fails": [], "since": time.time()})   # first: if it can't be, the secret stays
+        write_private(cfg.totp_file, secret + "\n")
     subprocess.run(["clear"], check=False)
     r.post("\U0001F511", "break-glass authenticator " + ("replaced: the old one no longer works" if replaced
                                                          else "enrolled"))
@@ -601,27 +662,96 @@ def ca_fingerprint(cfg):
     return fp[1] if len(fp) > 1 and fp[1].startswith("SHA256:") else None
 
 
+JOURNAL = ["journalctl", "-q", "-o", "json", "--output-fields=MESSAGE"]   # one entry a line, with its __CURSOR
+
+
+def _entry(line):
+    """One line of `journalctl -o json` as a dict ({} if it isn't one)."""
+    try:
+        e = json.loads(line)
+    except ValueError:
+        return {}
+    return e if isinstance(e, dict) else {}
+
+
+def save_cursor(r, cursor):
+    """Where the watcher has got to. A failure is only logged: a restart then announces some logins twice."""
+    try:
+        write_local(r.cfg, r.cfg.watch_cursor, cursor + "\n")
+    except OSError as e:
+        r.log(syslog.LOG_WARNING, f"watcher position not saved ({e.strerror}): a restart may announce logins again")
+
+
+def watch_from(r):
+    """The journal position (cursor) to watch from: the last login announced, so one made while the watcher was
+    stopped or restarting is announced late, not lost. The first time, or if the saved one can't be used (announced),
+    the journal's end now, saved at once. None if the journal is empty or can't be read (logged)."""
+    try:
+        with open(r.cfg.watch_cursor, errors="replace") as f:
+            cur = f.read().strip()
+    except FileNotFoundError:
+        cur = None
+    except OSError as e:
+        cur = f"unreadable: {e.strerror}"
+    if cur is not None:
+        if CURSOR.match(cur) and _run([*JOURNAL, "-n", "1", f"--cursor={cur}"]).returncode == 0:
+            return cur
+        r.post("⚠️", "the login watcher lost its place in the journal and starts from now: logins made with a "
+                     "break-glass certificate while it was stopped aren't announced (sshd's journal has them)")
+    p = _run([*JOURNAL, "-n", "1"])
+    new = str(_entry(p.stdout.strip()).get("__CURSOR") or "")
+    if not CURSOR.match(new):
+        r.log(syslog.LOG_WARNING, f"no position in the journal to start from (journalctl exit {p.returncode})")
+        return None
+    save_cursor(r, new)
+    return new
+
+
 def watch_root(cfg):
     """Every login made with one of these certificates, announced. sshd's journal has each one too (key ID).
     Only root's sshd lines (_UID=0: a local user can name a process sshd-session, but can't log as root), only a
     whole line that is a certificate login for root. Always announced: a CA other than the one sshd trusts here
-    (or one that can't be read) is named in the announcement, never a reason to stay quiet."""
+    (or one that can't be read) is named in the announcement, never a reason to stay quiet.
+
+    It picks up where it stopped (watch_from): first the logins since then, then it follows. The position is saved
+    after each announcement, so being killed in between announces that login twice rather than never."""
     r = Run(cfg, "sshd")
-    pat = login_pattern(cfg)
     ca = ca_fingerprint(cfg)
-    p = subprocess.Popen(["journalctl", "-f", "-n", "0", "-o", "cat", "_UID=0", "_COMM=sshd-session", "_COMM=sshd"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
-    for line in p.stdout:
-        m = pat.match(line.rstrip("\n"))
-        if not m:
-            continue
-        if m.group(5) != ca:
-            ca = ca_fingerprint(cfg)   # the CA may have been rotated since the watcher started
-        note = "" if m.group(5) == ca else f" (signed by {m.group(5)}, not the CA this node trusts: check sshd's " \
-            "TrustedUserCAKeys)" if ca else f" (signed by {m.group(5)}; this node's CA couldn't be read)"
-        r.post("\U0001F511", f"login as {m.group(1)} from {m.group(2)} with break-glass certificate {m.group(3)}"
-                              + note)
-    sys.exit(f"journalctl ended ({p.wait()})")
+    last = watch_from(r)
+    # Two passes, as -f alone shows only the current boot (systemd 255 and 257), and a login just before a reboot counts
+    # too. --cursor shows its entry again (skipped here); not --after-cursor, which systemd 252 lets skip one entry too
+    # many when the cursor's own entry isn't one of sshd's. --no-tail: everything since then, not -f's last 10.
+    for follow in ([], ["-f", "--no-tail"]) if last else (["-f", "-n", "0"],):
+        where = [f"--cursor={last}"] if last else []
+        p = subprocess.Popen([*JOURNAL, *follow, *where, "_UID=0", "_COMM=sshd-session", "_COMM=sshd"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace")
+        for line in p.stdout:
+            e = _entry(line)
+            cursor, text = str(e.get("__CURSOR") or ""), e.get("MESSAGE")
+            m = login_pattern(cfg).match(text) if isinstance(text, str) else None   # bytes aren't one of these lines
+            if not m or cursor == last:
+                continue
+            if m.group(5) != ca:
+                ca = ca_fingerprint(cfg)   # the CA may have been rotated since the watcher started
+            r.post("\U0001F511", f"login as {m.group(1)} from {m.group(2)} with break-glass certificate {m.group(3)}"
+                                  + login_note(m.group(5), ca, str(e.get("__REALTIME_TIMESTAMP") or "")))
+            if CURSOR.match(cursor):
+                last = cursor
+                save_cursor(r, cursor)
+        rc = p.wait()
+        if rc and not follow:
+            r.log(syslog.LOG_WARNING, f"journalctl failed ({rc}) reading the logins made while the watcher was stopped")
+    sys.exit(f"journalctl ended ({rc})")
+
+
+def login_note(signed_by, ca, when):
+    """What an announced login adds: a CA other than this node's (`ca`, None if unreadable), and its time if it was
+    over a minute ago (`when`, in microseconds): the watcher was stopped, or an earlier announcement was slow."""
+    note = "" if signed_by == ca else f" (signed by {signed_by}, not the CA this node trusts: check sshd's " \
+        "TrustedUserCAKeys)" if ca else f" (signed by {signed_by}; this node's CA couldn't be read)"
+    if re.match(r"^[0-9]{1,17}\Z", when) and time.time() - int(when) / 1e6 > 60:
+        note += time.strftime(" (at %Y-%m-%d %H:%M, announced late)", time.localtime(int(when) / 1e6))
+    return note
 
 
 def _run(cmd, **kw):
@@ -828,7 +958,7 @@ def install_sshd(cfg, ca_pub):
 
 def unit_text():
     return ("[Unit]\nDescription=pvebreakglass: announce root logins made with a break-glass certificate\n"
-            "After=network-online.target\n\n[Service]\n"
+            "Wants=network-online.target\nAfter=network-online.target\n\n[Service]\n"
             f"ExecStart={BIN} watch-root\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=multi-user.target\n")
 
 
@@ -857,8 +987,19 @@ USAGE = ("usage: pvebreakglass enrol | install [--create-ca] | status | watch-ro
 
 
 def main(argv):
+    """Runs a command. A failure none of them handles (a missing tool, a timeout, a full or read-only disk) is one
+    line, exit 1, not a traceback for the client; no certificate is handed over and no code accepted."""
     syslog.openlog("pvebreakglass", 0, syslog.LOG_AUTH)
     cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
+    try:
+        return dispatch(cmd, rest)
+    except (OSError, subprocess.SubprocessError) as e:   # only a known command gets this far
+        msg = f"{type(e).__name__}: {e}"
+        Run(None, cmd).log(syslog.LOG_ERR, f"failed: {msg}")
+        sys.exit(f"pvebreakglass {cmd}: {msg}")
+
+
+def dispatch(cmd, rest):
     if cmd == "sign":
         return serve(rest)
     if cmd in ("-h", "--help", "help"):
