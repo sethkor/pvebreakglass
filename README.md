@@ -364,7 +364,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.4.0
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.5.0
 ```
 
 ## Using the client
@@ -820,6 +820,23 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
+- **0.5.0:** fixes from a full review of 0.4.0. Upgrade every node (`bin/pvebreakglass`, then `install`, as above) and
+  the client (`bg.sh`); no config changes. What behaves differently:
+  - **`ping` refuses an address outside `CLIENT_NETS`**, as `sign` does. A monitor that pings from another address
+    now fails, and a 0.4.0 `bg.sh` there says "no node answered".
+  - **A node that can't save its state refuses every code**, right or wrong, with the same message.
+  - **The login watcher picks up where it stopped**, so a login during a restart or reboot is announced late, with
+    its time. The first start after this upgrade has no saved position: a login made during that one restart is still
+    missed. After going back to 0.4.0, delete `/var/lib/pvebreakglass/watch-cursor` on each node, or a later upgrade
+    announces every login since.
+  - **A right code clears the wrong codes on every node**, not only on the one that took it.
+  - **`bg.sh sign` without a code asks for it**, or reads it from stdin, which keeps it out of the client's process
+    list until it's sent. `bg.sh sign 123456` still works. A session that outlives a suspend is closed within 15 s of
+    waking.
+  - **`setup.sh` pings with the client key before `install`** turns SSH passwords off. With `--key` for another machine
+    it now stops there: ping from that machine, then run it again without `--key`.
+  - **Checking a release tag:** the command in [Install](#install) now refuses a PGP signature. If you installed the
+    pre-push hook, install it again: it's a copy, and it now refuses a denylist with no pattern in it.
 - **0.4.0:** a new node verb, `pvebreakglass check-code WHAT` ([Other actions that need the
   code](#other-actions-that-need-the-code)), so your own tooling can make another root action need the break-glass
   code, spent under `sign`'s state, lock and lockout. Upgrade every node to use it (`bin/pvebreakglass`, then
