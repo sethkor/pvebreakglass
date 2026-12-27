@@ -224,7 +224,7 @@ only once a code matches (3 tries). Enrolment needs a quorate cluster, since it 
 Put [`client/bg.sh`](client/bg.sh) somewhere on your `PATH`, then:
 
 ```sh
-bg.sh sign 123456              # the code from your authenticator
+bg.sh sign                     # asks for the code from your authenticator
 bg.sh run node1 pveversion
 bg.sh status
 bg.sh stop
@@ -357,7 +357,7 @@ ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping   
 ## Using the client
 
 ```sh
-bg.sh sign <code>             # a throwaway key and a certificate for it
+bg.sh sign [<code>]           # a throwaway key and a certificate for it (without <code>, asks for it)
 bg.sh run <node> <cmd ...>    # run a command as root on a node in BG_NODES
 bg.sh status                  # minutes left, which node connections are open, logins per node
 bg.sh stop                    # close every connection, delete the key and the certificate
@@ -365,8 +365,11 @@ bg.sh dir                     # the state directory in use (BG_DIR); the key is 
 ```
 
 - **`sign`** pings the nodes in `BG_NODES` order and asks the first that answers. If none answers, your code isn't
-  spent. A refusal is final: it doesn't try the code on another node. It also refuses to spend a second code while
-  the certificate in hand is still valid.
+  spent, and it shows what each one said. A refusal is final: it doesn't try the code on another node. It also refuses
+  to spend a second code while the certificate in hand is still valid.
+  - **Where the code comes from:** in a terminal, `bg.sh sign` asks for it, once a node has answered; with a pipe or a
+    file on stdin, it reads it from there; `bg.sh sign 123456` works too, but every local user can see an argument in
+    `ps` until the code is used ([Limits](#limits)).
 - **`run`** needs a command: there are no interactive shells through `bg.sh`. The first `run` to a node opens a
   **master connection** (SSH multiplexing, `ControlMaster`) whose own session just sleeps until the certificate
   expires; every later `run` to that node goes through it without logging in again.
@@ -377,8 +380,8 @@ bg.sh dir                     # the state directory in use (BG_DIR); the key is 
   - If a node's master keeps dying, `run` refuses after `BG_MAX_LOGINS` (3) new logins to it per certificate.
     `BG_FORCE=1` opens another anyway.
 - **At expiry** a watcher started with each master closes it, even with a command still running through it: plan
-  root work to finish before the hour is up. The next `run` after expiry closes every master and asks you to sign
-  again.
+  root work to finish before the hour is up. If your computer was asleep at expiry, it closes within 15 seconds of
+  waking. The next `run` after expiry closes every master and asks you to sign again, and so does `sign`.
 - **`stop` as soon as you're done.** Until expiry, the key and the control sockets in `BG_DIR` are root on the nodes
   for anything running as your user.
 - `bg.sh` uses your own ssh config (`~/.ssh/config`) only to reach the signer. The root connections ignore it
@@ -708,6 +711,9 @@ How the code on main behaves today:
   another node (`BG_NODES="node2 node3" bg.sh sign <code>`) and find the holder with `fuser -v
   /run/pvebreakglass/sign.lock`. Versions before this one used `/run/pvebreakglass-sign.lock`; it's unused now and
   goes at the next reboot.
+- **A code is briefly on your computer's command line.** `bg.sh` hands it to `ssh` as an argument, so other local users
+  can see it in `ps` while that one request runs, and for longer if you gave it to `bg.sh sign` as an argument rather
+  than when asked. Using it takes a client key as well, from an address in its `from=`, and it works once.
 - **The client trusts the user it runs as.** Anything running as you can use a live certificate's key or socket. On
   a shared machine, another user can also create the default `BG_DIR` under a shared `/tmp` first, and `sign` then
   refuses it; set `BG_DIR` to a directory of your own.

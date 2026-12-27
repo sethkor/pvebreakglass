@@ -81,6 +81,26 @@ jobs:
       - name: Tests
         run: python -m unittest discover -s tests -v
 
+  client-macos:
+    # client/bg.sh and setup.sh must run on macOS's own tools: its bash 3.2 (first on PATH here, whatever else the image
+    # has), date, stat, ps and sed. GitHub's runner always: there is no macOS one of our own
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The client's and setup.sh's tests under bash 3.2
+        run: |
+          mkdir "$RUNNER_TEMP/bash32"
+          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
+          export PATH="$RUNNER_TEMP/bash32:$PATH"
+          v=$(bash -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')
+          [[ $v == 3.2 ]] || { echo "::error::/bin/bash is $v, not 3.2"; exit 1; }
+          for s in client/bg.sh setup.sh; do bash -n "$s"; done
+          python3 -m unittest discover -s tests -p 'test_client.py' -v
+          python3 -m unittest discover -s tests -p 'test_setup.py' -v
+
   site-data:
     # The public tree and its whole history hold no addresses, MACs, key material or tokens. A site's own
     # denylist (its host, node and domain names) is never in this repo: maintainers run it locally before pushing.

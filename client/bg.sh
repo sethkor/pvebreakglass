@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # pvebreakglass client: break-glass root on Proxmox VE nodes through one multiplexed SSH login per node.
 #
-#   bg.sh sign <code>             a throwaway key and a short-lived root certificate for it (your 6-digit code)
+#   bg.sh sign [<code>]           a throwaway key and a short-lived root certificate for it (your 6-digit code).
+#                                 Without <code> it asks for it in a terminal, else reads it from stdin: an argument
+#                                 is in `ps` for every local user until the code is used
 #   bg.sh run <node> <cmd ...>    run a command as root on a node, through that node's master connection
 #   bg.sh status                  how long the certificate has left, which masters are open, logins per node
 #   bg.sh stop                    close every master, delete the key and the certificate
@@ -28,7 +30,8 @@
 # logins, so a loop can't flood the announcements.
 # Root never outlives the certificate: the master's own session is `sleep <seconds the certificate has left>` with
 # no ControlPersist, so it closes at expiry once its sessions end; a watcher started with it closes it at expiry even
-# with a session still running, and every `run` checks the certificate first and, once it has expired, closes every
+# with a session still running (by the wall clock, so if this computer slept through it, within 15 s of waking), and
+# every `run` checks the certificate first and, once it has expired, closes every
 # master (either cuts off a command still running through one: plan root work to end before expiry). Only the master
 # gets the key: a `run` whose master has gone can't fall back to a login of its own; it fails instead. Until expiry
 # the socket, like the key next to it, is root for anything running as you: `bg.sh stop` when done.
@@ -48,7 +51,7 @@ if [[ -f $conf ]]; then   # KEY=VALUE only, never sourced: a setting already in 
     declare -p "$k" >/dev/null 2>&1 || printf -v "$k" "%s" "$v"
   done < "$conf"
 fi
-nodes=${BG_NODES:-}
+nodes=${BG_NODES:-} node_list=()
 domain=${BG_DOMAIN:-}
 max_logins=${BG_MAX_LOGINS:-3}
 [[ $max_logins =~ ^[1-9][0-9]*$ ]] || die "BG_MAX_LOGINS must be 1 or more"
@@ -79,11 +82,20 @@ others() {
 
 host() { if [[ -n $domain ]]; then echo "$1.$domain"; else echo "$1"; fi; }
 
+# BG_NODES into node_list, every name checked (split without globbing). For sign, run and status: stop and dir work
+# whatever it holds
+read_nodes() {
+  local n
+  IFS=$' \t\n' read -r -d '' -a node_list <<< "$nodes" || true   # it always "fails", at the end of the input
+  for n in ${node_list[@]+"${node_list[@]}"}; do
+    [[ $n =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "BG_NODES: '$n' isn't a node name or IPv4 address"
+  done
+}
+need_nodes() { (( ${#node_list[@]} )) || die "no nodes: set BG_NODES (in $conf or the environment)"; }
 node_ok() {
   local n
-  [[ -n $nodes ]] || die "no nodes: set BG_NODES (in $conf or the environment)"
-  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "unknown node '$1'"
-  for n in $nodes; do [[ $n == "$1" ]] && return 0; done
+  need_nodes
+  for n in "${node_list[@]}"; do [[ $n == "$1" ]] && return 0; done
   die "unknown node '$1' (BG_NODES has: $nodes)"
 }
 # ssh first binds its control socket as <ControlPath>.<16 random characters>, and a socket path is at most 103 bytes
@@ -107,19 +119,20 @@ check_dir() {
   [[ -d $dir && ! -L $dir && -O $dir ]] || die "$dir isn't a directory of your own: set BG_DIR"
   local mode
   mode=$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null) || die "can't stat $dir"   # GNU, then BSD
-  [[ $mode =~ [0-7]00$ ]] || die "$dir is open to others (mode $mode: chmod 700 it, or bg.sh sign)"
+  [[ $mode =~ [0-7]00$ ]] || die "$dir is open to others (mode $mode): chmod 700 it if it's yours alone, or set BG_DIR"
 }
 
-cert_left() {   # prints the seconds until k-cert.pub expires; 1 if missing, unreadable, open-ended or expired
+cert_end() {   # prints when k-cert.pub expires (Unix time); 1 if missing, unreadable, open-ended or expired
   # (only the end is checked: the signer starts it a few minutes back, so it's never not-yet-valid)
   local line to end
   [[ -s $dir/k-cert.pub ]] || return 1
-  line=$(ssh-keygen -L -f "$dir/k-cert.pub" 2>/dev/null | grep -m1 'Valid:') || return 1
+  line=$(ssh-keygen -L -f "$dir/k-cert.pub" 2>/dev/null | sed -n '/Valid:/p') || return 1
   to=${line##* to }   # local time, e.g. 2030-01-02T12:11:01 ("forever" fails to parse: the signer never issues one)
   end=$(date -j -f %Y-%m-%dT%H:%M:%S "$to" +%s 2>/dev/null || date -d "$to" +%s 2>/dev/null) || return 1
   (( end > $(date +%s) )) || return 1
-  echo $((end - $(date +%s)))
+  echo "$end"
 }
+cert_left() { local end; end=$(cert_end) && echo $((end - $(date +%s))); }   # the seconds until then
 cert_valid() { cert_left >/dev/null; }
 
 opts() {   # ssh options for node $1's root master, without the key; -F /dev/null keeps your ssh config out
@@ -144,31 +157,61 @@ close_masters() {   # closes every open master (each socket in $dir is named aft
   done
 }
 
+# Closes the master of node $1 at the Unix time $2 even if a session through it still runs, by the wall clock: sleep's
+# own clock stops while the computer is asleep, so one long sleep would end late by the time slept
+watch() {
+  local t
+  while t=$(($2 - $(date +%s))); (( t > 0 )); do sleep $((t < 15 ? t : 15)); done
+  ssh "${o[@]}" -O exit "root@$(host "$1")"
+}
+stop_watchers() {   # node $1's, or all; only while it's still a watcher: a pid can be reused after a reboot
+  local f p me=${0##*/}
+  for f in "$dir"/watch-${1:-*}; do
+    [[ -s $f ]] || continue
+    p=$(cat "$f")
+    [[ $(ps -p "$p" -o command= 2>/dev/null) == *"$me run"* ]] && kill "$p" 2>/dev/null
+  done
+}
+
 cmd=${1:-}; shift || true
+case $cmd in sign|run|status) read_nodes;; esac
 case $cmd in
   sign)
-    [[ ${1:-} =~ ^[0-9]{6}$ ]] || die "usage: bg.sh sign <6-digit code>"
-    [[ -n $nodes ]] || die "no nodes: set BG_NODES (in $conf or the environment)"
+    code=${1:-}
+    if (( ! $# )) && [[ ! -t 0 ]]; then IFS= read -r code || true; fi
+    if (( $# )) || [[ ! -t 0 ]]; then
+      [[ $code =~ ^[0-9]{6}$ ]] || die "usage: bg.sh sign [<6-digit code>] (without it: asked for, or read from stdin)"
+    fi
+    need_nodes
+    [[ ${BG_SIGN_VIA:-} != -* ]] || die "BG_SIGN_VIA '$BG_SIGN_VIA' isn't a host"
     own_dir   # first: a directory someone else planted in a shared /tmp says so, rather than look like a valid cert
     if cert_valid; then die "a valid certificate is already in $dir (bg.sh status); don't spend another code"; fi
+    # an expired certificate's masters and watchers go first: left open, one would be reused by the next run, uncounted
+    stop_watchers
+    close_masters
     rm -f "$dir/k" "$dir/k.pub" "$dir/k-cert.pub" "$dir"/logins-* "$dir"/master-*.err "$dir"/watch-*
-    signer=
+    signer="" why=""
     if [[ -z ${BG_SIGN_VIA:-} ]]; then
       # a node that answers first: if none does, no code is spent. Its refusal is final (not tried on another)
-      for n in $nodes; do
-        if sign_ssh "root@$(host "$n")" ping >/dev/null 2>&1; then signer=$n; break; fi
+      for n in "${node_list[@]}"; do
+        if out=$(sign_ssh "root@$(host "$n")" ping 2>&1); then signer=$n; break; fi
+        why+=$'\n'"  $n: $(tail -n 1 <<< "$out")"
       done
-      [[ -n $signer ]] || die "no node answered (ssh root@<node> ping with the signing key); the code isn't spent"
+      [[ -n $signer ]] || die "no node answered a ping with the signing key; the code isn't spent$why"
+    fi
+    if [[ -z $code ]]; then   # a terminal: asked for only now, so it's as fresh as it can be
+      read -rs -p "6-digit code: " code; echo >&2
+      [[ $code =~ ^[0-9]{6}$ ]] || die "the code is 6 digits; nothing was sent"
     fi
     ssh-keygen -q -t ed25519 -N '' -C break-glass -f "$dir/k" || die "ssh-keygen failed"
     read -r ktype kb64 _ < "$dir/k.pub"
     if [[ -n ${BG_SIGN_VIA:-} ]]; then
-      sign_ssh "$BG_SIGN_VIA" sign "$1" "$ktype" "$kb64" > "$dir/k-cert.pub"
+      sign_ssh "$BG_SIGN_VIA" sign "$code" "$ktype" "$kb64" > "$dir/k-cert.pub"
     else
-      sign_ssh "root@$(host "$signer")" sign "$1" "$ktype" "$kb64" > "$dir/k-cert.pub"
+      sign_ssh "root@$(host "$signer")" sign "$code" "$ktype" "$kb64" > "$dir/k-cert.pub"
     fi
     cert_valid || { rm -f "$dir/k-cert.pub"; die "no valid certificate came back (wrong or used code? wait for the next one)"; }
-    ssh-keygen -L -f "$dir/k-cert.pub" | grep -m1 'Valid:' | sed 's/^ */bg: certificate /'
+    ssh-keygen -L -f "$dir/k-cert.pub" | sed -n '/Valid:/s/^ */bg: certificate /p'
     ;;
   run)
     node=${1:-}; [[ -n $node ]] || die "usage: bg.sh run <node> <command ...>"; node_ok "$node"; node_fits "$node"; shift
@@ -177,7 +220,7 @@ case $cmd in
     check_dir
     [[ -s $dir/k ]] || die "no key in $dir: bg.sh sign <code> first"
     # an expired certificate closes every master: one with a session still running would otherwise outlive it
-    left=$(cert_left) || { close_masters; die "certificate expired or missing, masters closed: sign with a new code"; }
+    cert_valid || { close_masters; die "certificate expired or missing, masters closed: sign with a new code"; }
     o=(); while IFS= read -r l; do o+=("$l"); done < <(opts "$node")
     # parallel first runs to one node: the lock makes the second wait and reuse the first one's master, not log in too
     # (60 s: longer than a login can take, ConnectTimeout plus the master's own checks)
@@ -185,7 +228,7 @@ case $cmd in
 another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5; done
     trap 'rmdir "$dir/lock-$node" 2>/dev/null' EXIT
     # the wait may have taken some of it: the master's sleep must end with the certificate, not after it
-    left=$(cert_left) || { close_masters; die "certificate expired while waiting for lock-$node, masters closed"; }
+    end=$(cert_end) || { close_masters; die "certificate expired while waiting for lock-$node, masters closed"; }
     h=$(host "$node")
     if ! ssh "${o[@]}" -O check "root@$h" 2>/dev/null; then
       n=$(cat "$dir/logins-$node" 2>/dev/null || echo 0)
@@ -196,19 +239,21 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
       (( n == 0 )) || echo "bg: master to $node was gone; opening login $((n + 1)) (announced)" >&2
       # a socket left by a master that died uncleanly would make ssh skip multiplexing; we hold the lock, so remove it,
       # but only if no master process is alive (a check that failed for another reason mustn't orphan a live master)
-      if pgrep -f "ControlPath=$dir/$node .*ControlMaster=yes" >/dev/null; then
+      path=$(printf '%s' "$dir/$node" | sed 's/[][\.*^$+?(){}|]/\\&/g')   # pgrep takes a regex
+      if pgrep -f "ControlPath=$path .*ControlMaster=yes" >/dev/null; then
         die "$node's master is running but didn't answer -O check: bg.sh stop, or wait for it"
       fi
       rm -f "${dir:?}/$node"
       # -f backgrounds it once logged in; its session ends with the certificate and takes the master with it. Its
       # stdio goes to a file: inherited, it would hold this run's stdout open (a pipe or $(...) waits) until expiry
+      left=$((end - $(date +%s))); (( left > 0 )) || left=1
       ssh "${o[@]}" -i "$dir/k" -o ControlMaster=yes -o ControlPersist=no -f "root@$h" "sleep $left" \
         </dev/null >/dev/null 2>"$dir/master-$node.err" \
         || { cat "$dir/master-$node.err" >&2; die "couldn't log in to $node as root"; }
       ssh "${o[@]}" -O check "root@$h" 2>/dev/null \
         || { cat "$dir/master-$node.err" >&2; die "logged in to $node, but no master came up (see above)"; }
-      # the watcher: closes the master at expiry even while a session through it still runs (stop kills it first)
-      ( sleep "$left"; ssh "${o[@]}" -O exit "root@$h" ) </dev/null >/dev/null 2>&1 &
+      stop_watchers "$node"   # a dead master's: its file is about to be replaced
+      ( watch "$node" "$end" ) </dev/null >/dev/null 2>&1 &   # stop kills it first
       echo $! > "$dir/watch-$node"
     fi
     rmdir "$dir/lock-$node"; trap - EXIT
@@ -219,7 +264,7 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
     check_dir
     if left=$(cert_left); then echo "certificate: $((left / 60)) min left"
     else echo "certificate: none valid in $dir"; fi
-    for node in $nodes; do
+    for node in ${node_list[@]+"${node_list[@]}"}; do
       [[ -S $dir/$node || -s $dir/logins-$node ]] || continue
       o=(); while IFS= read -r l; do o+=("$l"); done < <(opts "$node")
       if ssh "${o[@]}" -O check "root@$(host "$node")" 2>/dev/null; then s=open; else s=closed; fi
@@ -229,10 +274,7 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
   stop)
     [[ -e $dir || -L $dir ]] || { echo "bg: nothing to stop in $dir"; others stop; exit 0; }
     [[ -d $dir && ! -L $dir && -O $dir ]] || die "$dir isn't your own directory (another user may have made it): set BG_DIR"
-    me=${0##*/}
-    for f in "$dir"/watch-*; do   # only while it's still a watcher: a pid can be reused after a reboot
-      [[ -s $f ]] && p=$(cat "$f") && ps -p "$p" -o command= 2>/dev/null | grep -qF "$me run" && kill "$p" 2>/dev/null
-    done
+    stop_watchers
     close_masters
     rm -f "$dir/k" "$dir/k.pub" "$dir/k-cert.pub" "$dir"/logins-* "$dir"/master-*.err "$dir"/watch-*
     for f in "$dir"/*; do [[ -S $f ]] && rm -f "$f"; done   # sockets only: a file named like a node isn't ours
@@ -242,5 +284,5 @@ another run is opening $node's master (stale? rmdir $dir/lock-$node)"; sleep 0.5
     echo "bg: masters closed, key and certificate deleted"
     ;;
   dir) echo "$dir" ;;
-  *) die "usage: bg.sh sign <code> | run <node> <cmd ...> | status | stop | dir" ;;
+  *) die "usage: bg.sh sign [<code>] | run <node> <cmd ...> | status | stop | dir" ;;
 esac
