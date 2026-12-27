@@ -38,6 +38,8 @@ FAKE_SSH = textwrap.dedent(r'''
     if cmd == "ping":
         if host in env("FAKE_PING_FAIL").split(","):
             print("Permission denied (publickey)."); sys.exit(255)
+        if host in env("FAKE_OUTSIDE_NETS").split(","):
+            print("pvebreakglass: 198.51.100.7 is outside 192.0.2.0/24"); sys.exit(1)
         print(f"{host} ok, pvebreakglass 0.1.1")
     elif "command -v pveversion" in cmd:
         if host in env("FAKE_NOT_PVE").split(","):
@@ -255,6 +257,13 @@ class Setup(unittest.TestCase):
         self.assertIn(f"BG_SIGN_IDENTITY={self.key}\n", client)
         self.assertIn("ping n1: n1 ok", r.stdout)
         self.assertIn("ping n2 failed: Permission denied", r.stdout)
+
+    def test_a_client_outside_client_nets_stops_before_install(self):
+        r = self.run_setup(*self.key_args(), "n1", "n2", FAKE_OUTSIDE_NETS="n1,n2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ping n1 failed: pvebreakglass: 198.51.100.7 is outside 192.0.2.0/24", r.stdout)
+        self.assertIn("To change CLIENT_NETS", r.stderr)
+        self.assertFalse([c for c in self.cmds() if c.startswith(PBG + " install")])
 
     def test_bg_config_is_honoured(self):
         mine = self.tmp / "mine"
