@@ -776,6 +776,11 @@ How the code on main behaves today:
   a shared machine, another user can also create the default `BG_DIR` under a shared `/tmp` first, and `sign` then
   refuses it; set `BG_DIR` to a directory of your own.
 - **Clocks matter:** codes allow one step either side (±30 seconds). Keep the nodes and your phone on NTP.
+- **The agent skill's plugin follows `main`**, by the maintainer's choice
+  ([issue 48](https://github.com/sethkor/pvebreakglass/issues/48)): a fix to the page then reaches an installed copy
+  without waiting for a release. The cost is that such a copy has no checksum, signed tag or attestation, and an agent
+  that holds root acts on it. It carries no hooks or scripts, the installed `bg.sh` wins over it, and every change to
+  `main` is reviewed. For a copy at a release you've checked, pin it: [The agent skill](#the-agent-skill) says how.
 
 ## Troubleshooting
 

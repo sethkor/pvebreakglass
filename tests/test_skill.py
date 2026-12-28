@@ -162,6 +162,10 @@ class Page(unittest.TestCase):
         self.assertNotIn("(examples/claude-skill", readme, "no link to the page's old place")
         # It follows main unless pinned: the README says so, and how to stay at a release
         self.assertIn("/plugin marketplace add sethkor/pvebreakglass@vX.Y.Z", readme)
+        limits = readme[readme.index("\n### Limits\n"):readme.index("\n## Troubleshooting\n")]
+        self.assertIn("- **The agent skill's plugin follows `main`**, by the maintainer's choice", limits)
+        self.assertIn("[The agent skill](#the-agent-skill)", limits)
+        self.assertIn("the-agent-skill", anchors(readme))
 
     def test_a_release_carries_it(self):
         # The README says the tarball holds it: none of release.yml's pathspecs may leave it out
