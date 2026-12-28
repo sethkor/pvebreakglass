@@ -448,8 +448,15 @@ In Claude Code, install it from this repository:
 ```
 
 To update it, run `/plugin marketplace update pvebreakglass`, then `claude plugin update pvebreakglass@pvebreakglass`
-in a shell. It follows `main`, so it may describe something your release doesn't have yet: your own `bg.sh` decides.
-For another tool that reads Agent Skills, copy the `skills/pvebreakglass` folder to where that tool looks for them.
+in a shell. For another tool that reads Agent Skills, copy the `skills/pvebreakglass` folder to where that tool looks
+for them.
+
+Installed that way it follows `main`, and an update brings whatever `main` has then: unlike a release, it has no
+checksum, signed tag or attestation for you to check. It's a page of guidance with no hooks or scripts, but an agent
+with root acts on it, and it may describe something your release doesn't have yet (your own `bg.sh` decides). To keep
+it at a release you've checked ([Install](#install)), from the first release after 0.5.0, either add the marketplace
+at that tag, `/plugin marketplace add sethkor/pvebreakglass@vX.Y.Z`, or copy `skills/pvebreakglass` from the tarball
+into `.claude/skills/` in your project.
 
 The page holds only what's true at any site. Your own details (which nodes, which read-only tools to use instead of
 root, where changes are recorded) go in your project's instructions for the agent (`CLAUDE.md`, `AGENTS.md`), not in

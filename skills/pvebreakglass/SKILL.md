@@ -37,7 +37,7 @@ work to one code, one login per node and as few commands as possible.
 ## Use it through bg.sh
 
 ```sh
-bg.sh sign <<< 123456                 # throwaway key + short-lived root certificate; the code on stdin, out of ps
+bg.sh sign <<< 123456                 # throwaway key + short-lived root certificate; the code on stdin
 bg.sh run node1 pveversion            # first run per node opens its master: one login, one announcement
 bg.sh run node1 'zfs list -H -o name' # later runs reuse it: no new login
 bg.sh run node1 bash -s < script.sh   # a longer script: on stdin, as one command
@@ -62,9 +62,11 @@ bg.sh stop                            # always at the end: closes the masters, d
 ## Codes and keys
 
 - **A code is used once, at once.** Don't write it to a file, a note, memory or a log, and don't hand it to anything
-  but `bg.sh sign`. The user would rather not show it to you at all? They can sign themselves: in a terminal,
-  `bg.sh sign` with `BG_DIR` set to what your `bg.sh dir` prints asks them for the code, and the certificate is then
-  your session's.
+  but `bg.sh sign`.
+- **A code you sign with is on a command line**, on stdin or as an argument: your shell tool runs the whole line as
+  one command, so other local users can see it in `ps` until it's used. On a shared computer, or when the user would
+  rather not show you the code at all, they sign themselves: in a terminal, `bg.sh sign` with `BG_DIR` set to what
+  your `bg.sh dir` prints asks them for the code, and the certificate is then your session's.
 - **Never ask for anything but a code:** not the authenticator's secret or its QR code, not a key's passphrase.
 - **The key in the state directory is root until the certificate expires.** Don't read, copy or move it, the
   certificate or the sockets beside it, and don't point another tool at them. `bg.sh stop` deletes them.

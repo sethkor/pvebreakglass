@@ -70,10 +70,14 @@ class Page(unittest.TestCase):
         doc = json.loads(read(".claude-plugin", "marketplace.json"))
         self.assertEqual(doc["name"], "pvebreakglass")
         self.assertEqual([p["name"] for p in doc["plugins"]], ["pvebreakglass"])
-        # The plugin's root is the skill's folder: Claude Code loads a SKILL.md at a plugin's root as its one skill
+        # The plugin's root is the skill's folder, which Claude Code's plugins reference documents
+        # (https://code.claude.com/docs/en/plugins-reference): "A plugin with SKILL.md at its root, no skills/, and no
+        # skills key loads as a single skill". So: no skills key here, and no skills/ in the folder (the next test)
         plugin = doc["plugins"][0]
         self.assertTrue(plugin["source"].startswith("./"), "a path inside this repository")
         self.assertTrue(os.path.samefile(ROOT / plugin["source"], SKILL_DIR))
+        self.assertNotIn("skills", plugin)
+        self.assertFalse((SKILL_DIR / ".claude-plugin").exists(), "the marketplace entry is its whole manifest")
         self.assertEqual(plugin["homepage"], HOME)
         self.assertEqual(plugin["license"], "Apache-2.0")
         self.assertIn("Apache License", read("LICENSE"))
@@ -156,6 +160,8 @@ class Page(unittest.TestCase):
         self.assertIn("/plugin install pvebreakglass@pvebreakglass", readme)
         self.assertIn("(skills/pvebreakglass/SKILL.md)", readme)
         self.assertNotIn("(examples/claude-skill", readme, "no link to the page's old place")
+        # It follows main unless pinned: the README says so, and how to stay at a release
+        self.assertIn("/plugin marketplace add sethkor/pvebreakglass@vX.Y.Z", readme)
 
     def test_a_release_carries_it(self):
         # The README says the tarball holds it: none of release.yml's pathspecs may leave it out
