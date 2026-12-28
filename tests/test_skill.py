@@ -77,6 +77,10 @@ class Page(unittest.TestCase):
         self.assertTrue(plugin["source"].startswith("./"), "a path inside this repository")
         self.assertTrue(os.path.samefile(ROOT / plugin["source"], SKILL_DIR))
         self.assertNotIn("skills", plugin)
+        # The README says the plugin carries no hooks or scripts. An entry can also declare hooks, commands, agents
+        # or MCP servers, and a copy that follows main would get them at its next update: these keys and no others
+        self.assertEqual(set(plugin), {"name", "source", "description", "homepage", "license"})
+        self.assertEqual(set(doc), {"name", "description", "owner", "plugins"})
         self.assertFalse((SKILL_DIR / ".claude-plugin").exists(), "the marketplace entry is its whole manifest")
         self.assertEqual(plugin["homepage"], HOME)
         self.assertEqual(plugin["license"], "Apache-2.0")
