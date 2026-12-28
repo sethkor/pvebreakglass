@@ -1,0 +1,14 @@
+{
+  "name": "pvebreakglass",
+  "description": "The pvebreakglass skill for Claude Code, from pvebreakglass's own repository",
+  "owner": {"name": "The pvebreakglass authors"},
+  "plugins": [
+    {
+      "name": "pvebreakglass",
+      "source": "./skills/pvebreakglass",
+      "description": "Teaches Claude to use break-glass root on Proxmox VE nodes through pvebreakglass's bg.sh: one code, one connection per node, no polling as root",
+      "homepage": "https://github.com/sethkor/pvebreakglass",
+      "license": "Apache-2.0"
+    }
+  ]
+}

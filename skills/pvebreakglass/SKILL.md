@@ -1,18 +1,24 @@
 ---
 name: pvebreakglass
-description: Root on a Proxmox VE node through pvebreakglass's bg.sh (a short-lived root SSH certificate from a 6-digit code). Use before any `bg.sh sign`, `bg.sh run`, any `ssh root@<node>`, or asking the user for a code. One code per job, one master connection per node, never poll or loop as root, always `bg.sh stop`; every certificate and root login is announced to the user's alert channel.
+description: Root on a Proxmox VE node through pvebreakglass's bg.sh, which turns a 6-digit code from the user's authenticator into a short-lived root SSH certificate. Use before any bg.sh command, any ssh as root to a node, or asking the user for a code. Covers when root is the right tool, staging the work before the code is asked for, one code per job, one connection per node, never polling as root, never keeping a code or a key, and always ending with bg.sh stop.
 ---
 
 # Break-glass root with pvebreakglass
 
-An example skill for a coding agent (written for Claude Code; the rules fit any agent). Copy this directory to
-`.claude/skills/pvebreakglass/` in your project, or `~/.claude/skills/pvebreakglass/` for every project, and add your
-own site's details below the rules: which nodes, the certificate's lifetime if not an hour, which read-only tools to
-use instead of root, where the change log is kept.
+[pvebreakglass](https://github.com/sethkor/pvebreakglass) gives root on Proxmox VE nodes for a short time: the user
+types a 6-digit code from their authenticator app, a node signs a root SSH certificate, and `bg.sh`, the client, runs
+commands as root through one connection per node until the certificate expires.
 
 Root through pvebreakglass is loud on purpose: every certificate, every wrong code and every new root login is
 announced. A loop of root logins floods the channel the user watches for real alerts, so the rules below keep root
 work to one code, one login per node and as few commands as possible.
+
+1. **The installed `bg.sh` wins over this page**, which may be newer or older than the release you have. `bg.sh`
+   with no command prints the commands it takes. Not installed, or it says `no nodes`? Say so; don't install it or
+   write its config unasked.
+2. **The user holds the authenticator.** Only they can give a code, and each code is their agreement to one job.
+3. **This page is what's true at any site.** Which nodes there are, which read-only tools to use instead of root and
+   where changes are recorded are the site's own, in your project's instructions. Where those are stricter, they win.
 
 ## Before
 
@@ -39,16 +45,31 @@ bg.sh status                         # minutes left, each node's master, logins 
 bg.sh stop                           # always at the end: closes the masters, deletes the key and certificate
 ```
 
+- **Only through `bg.sh`:** never `ssh root@<node>` yourself, with its key or any other. A login of your own is
+  another announcement, and nothing closes it when the certificate expires.
 - **Commands, not shells:** `run` needs a command. Quote it as one string when it has pipes or `;`.
-- **Touch only the nodes the job needs:** each node's first `run` is a login, and an announcement.
+- **Touch only the nodes the job needs:** each node's first `run` is a login, and an announcement. A node must be one
+  of the client's `BG_NODES`; `run` refuses any other and names them.
 - **A master that keeps dying** is refused after `BG_MAX_LOGINS` (default 3) new logins to the same node per
-  certificate. Find out why before `BG_FORCE=1`. A node that reboots drops its master; the next `run` opens a new
-  one (an announcement, expected).
+  certificate. Find out why, and tell the user, before `BG_FORCE=1`. A node that reboots drops its master; the next
+  `run` opens a new one (an announcement, expected).
 - **Root ends with the certificate:** at expiry the masters close, even mid-command. An expired certificate needs
   a new code from the user.
 - **Your session has its own state directory** (`bg.sh dir`), from `CLAUDE_CODE_SESSION_ID` (another agent: set
   `BG_SESSION` to a per-session ID), so a parallel session's `stop` can't close your masters. Your subagents share
   it, and the certificate.
+
+## Codes and keys
+
+- **A code is used once, at once.** Don't write it to a file, a note, memory or a log, and don't hand it to anything
+  but `bg.sh sign`. The user would rather not show it to you at all? They can sign themselves: in a terminal,
+  `bg.sh sign` with `BG_DIR` set to what your `bg.sh dir` prints asks them for the code, and the certificate is then
+  your session's.
+- **Never ask for anything but a code:** not the authenticator's secret or its QR code, not a key's passphrase.
+- **The key in the state directory is root until the certificate expires.** Don't read, copy or move it, the
+  certificate or the sockets beside it, and don't point another tool at them. `bg.sh stop` deletes them.
+- **Keep secrets out of a command's output:** root can read every secret on a node, and what a command prints
+  stays in your session's transcript.
 
 ## Never poll, loop or wait as root
 
@@ -67,4 +88,8 @@ bg.sh run node1 'for i in $(seq 30); do <check> && break; sleep 5; done'
   state directory, so its key and masters would stay until the certificate expires.
 - `status` or `stop` naming another state directory: it may be a session that's still running. Stop it only once
   you know that session has ended.
-- Record any change made as root wherever your site keeps its change log.
+- Record any change made as root wherever your site keeps its change log, and tell the user what was run.
+
+The whole reference is the project's
+[README](https://github.com/sethkor/pvebreakglass/blob/main/README.md#using-the-client): the client's settings, what
+is announced and its [limits](https://github.com/sethkor/pvebreakglass/blob/main/README.md#limits).
