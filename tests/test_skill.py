@@ -203,7 +203,7 @@ class Session(unittest.TestCase):
         page = read("skills", "pvebreakglass", "SKILL.md")
         block = re.search(r"^```sh\n(.*?)^```$", page, re.MULTILINE | re.DOTALL)[1]
         self.assertEqual(len(re.findall(r"^bg\.sh run node1 ", block, re.MULTILINE)), 3)
-        self.assertRegex(block, r"(?m)^printf '%s\\n' 123456 \| bg\.sh sign ", "not as an argument, which `ps` shows")
+        self.assertRegex(block, r"(?m)^printf '%s\\n' 123456 \| bg\.sh sign ", "the code piped to sign")
         self.program("bg.sh", f'#!/bin/sh\nexec bash "{BG}" "$@"\n')
         # The fake ssh prints what reaches its stdin too, so the script given to `bash -s` must get through run
         self.program("ssh", test_client.FAKE_SSH.replace(

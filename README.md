@@ -394,7 +394,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.5.0
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.6.0
 ```
 
 ## Using the client
@@ -483,8 +483,8 @@ for them.
 
 Installed that way it follows `main`, and an update brings whatever `main` has then: unlike a release, it has no
 checksum, signed tag or attestation for you to check. It's a page of guidance with no hooks or scripts, but an agent
-with root acts on it, and it may describe something your release doesn't have yet (your own `bg.sh` decides). From the
-first release after 0.5.0 there are two ways to keep it at one release. For a page you've checked, copy
+with root acts on it, and it may describe something your release doesn't have yet (your own `bg.sh` decides). From
+0.6.0 on there are two ways to keep it at one release. For a page you've checked, copy
 `skills/pvebreakglass` from a tarball you verified ([Install](#install)) into `.claude/skills/` in your project.
 Adding the marketplace at the tag, `/plugin marketplace add sethkor/pvebreakglass#vX.Y.Z`
 ([Claude Code's form for a branch or tag](https://code.claude.com/docs/en/discover-plugins)), only keeps it at that
@@ -894,6 +894,17 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
+- **0.6.0:** the agent skill moved and became a Claude Code plugin ([The agent skill](#the-agent-skill)).
+  `bin/pvebreakglass` and `bg.sh` behave as in 0.5.0, so upgrading the nodes changes only the version `status` and
+  `ping` report; no config changes. What's different:
+  - **The tarball's `examples/claude-skill/` is now `skills/pvebreakglass/`.** Anything that copies the page from the
+    old path needs the new one.
+  - **A copy you made by hand** into `.claude/skills/pvebreakglass/` keeps working, but gets no later fix. Replace it
+    with the plugin, or with `skills/pvebreakglass` from this tarball, and move any details you added to it into
+    your project's instructions for the agent.
+  - **The plugin follows `main`** unless you add the marketplace at a tag
+    (`/plugin marketplace add sethkor/pvebreakglass#v0.6.0`), which checks nothing: [Limits](#limits) says what
+    that means.
 - **0.5.0:** fixes from a full review of 0.4.0. Upgrade every node (`bin/pvebreakglass`, then `install`, as above) and
   the client (`bg.sh`); no config changes. What behaves differently:
   - **`ping` refuses an address outside `CLIENT_NETS`**, as `sign` does. A monitor that pings from another address
