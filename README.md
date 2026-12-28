@@ -90,8 +90,8 @@ echo "$sha  pvebreakglass-v$v.tar.gz" | sha256sum -c   # macOS: shasum -a 256 -c
 tar -xzf pvebreakglass-v$v.tar.gz && cd pvebreakglass-v$v
 ```
 
-It holds `setup.sh`, `bin/pvebreakglass`, `client/bg.sh`, `examples/config` and `examples/claude-skill/`; [Quick start](#quick-start) takes it
-from there.
+It holds `setup.sh`, `bin/pvebreakglass`, `client/bg.sh`, `examples/config` and the agent skill, `skills/pvebreakglass/`
+(up to 0.5.0, `examples/claude-skill/`); [Quick start](#quick-start) takes it from there.
 
 **Checking a release's provenance** (optional, anywhere with the [GitHub CLI](https://cli.github.com/)): each release
 has a build provenance attestation of its tarball, attached as `pvebreakglass-vX.Y.Z.tar.gz.sigstore.json`. Check it
@@ -453,16 +453,48 @@ An agent runs the same commands; you stay the one with the authenticator.
 - **`stop` before the session ends:** a new session can't see an old one's directory. When `status` or `stop` find
   nothing in their own directory, they name your other default directories under the same `$TMPDIR`, each with the
   command to stop it. One may be another session's, still in use: stop it only once that session has ended.
-- **Rules worth giving the agent** (in its instructions, or a skill;
-  [`examples/claude-skill/SKILL.md`](examples/claude-skill/SKILL.md) is one for Claude Code: copy its directory to
-  `.claude/skills/pvebreakglass/` in your project, or `~/.claude/skills/pvebreakglass/`, and add your site's
-  details):
+- **Rules worth giving the agent** ([the agent skill](#the-agent-skill) has them all, or put them in its
+  instructions):
   - Stage scripts and commands before asking you for a code: a node accepts a code only in its own
     30-second step and the one either side, so at most a minute after your app shows it.
   - Ask you for the code; never retry a used one.
   - Touch only the nodes the job needs: each node's first `run` is announced.
   - Never loop around `run`. Wait with the Proxmox VE API or other read-only tools, or inside one `run`.
   - `bg.sh stop` at the end, even when the work failed.
+
+### The agent skill
+
+[skills/pvebreakglass](skills/pvebreakglass/SKILL.md) is those rules as one page in the
+[Agent Skills](https://agentskills.io) format: when root is the right tool, staging the work before a code is asked
+for, one code and one connection per node, never polling as root, never keeping a code or a key, and always
+`bg.sh stop`. A test (`tests/test_skill.py`) holds it to the code: the commands, settings and defaults it names must
+be `bg.sh`'s and the signer's. It runs nothing itself, and `bg.sh` works the same without it.
+
+In Claude Code, install it from this repository:
+
+```
+/plugin marketplace add sethkor/pvebreakglass
+/plugin install pvebreakglass@pvebreakglass
+```
+
+To update it, run `/plugin marketplace update pvebreakglass`, then `claude plugin update pvebreakglass@pvebreakglass`
+in a shell. For another tool that reads Agent Skills, copy the `skills/pvebreakglass` folder to where that tool looks
+for them.
+
+Installed that way it follows `main`, and an update brings whatever `main` has then: unlike a release, it has no
+checksum, signed tag or attestation for you to check. It's a page of guidance with no hooks or scripts, but an agent
+with root acts on it, and it may describe something your release doesn't have yet (your own `bg.sh` decides). From the
+first release after 0.5.0 there are two ways to keep it at one release. For a page you've checked, copy
+`skills/pvebreakglass` from a tarball you verified ([Install](#install)) into `.claude/skills/` in your project.
+Adding the marketplace at the tag, `/plugin marketplace add sethkor/pvebreakglass#vX.Y.Z`
+([Claude Code's form for a branch or tag](https://code.claude.com/docs/en/discover-plugins)), only keeps it at that
+version: Claude Code fetches the tag from GitHub and checks no checksum, signature or attestation.
+
+The page holds only what's true at any site. Your own details (which nodes, which read-only tools to use instead of
+root, where changes are recorded) go in your project's instructions for the agent (`CLAUDE.md`, `AGENTS.md`), not in
+the page. Up to 0.5.0 it was `examples/claude-skill/SKILL.md`, copied by hand into `.claude/skills/pvebreakglass/`: if
+you made such a copy, move the details you added into those instructions and delete it once the plugin is installed,
+or the agent has two pages that drift apart.
 
 ### Client settings
 
@@ -783,6 +815,11 @@ How the code on main behaves today:
   a shared machine, another user can also create the default `BG_DIR` under a shared `/tmp` first, and `sign` then
   refuses it; set `BG_DIR` to a directory of your own.
 - **Clocks matter:** codes allow one step either side (±30 seconds). Keep the nodes and your phone on NTP.
+- **The agent skill's plugin follows `main`**, by the maintainer's choice
+  ([issue 48](https://github.com/sethkor/pvebreakglass/issues/48)): a fix to the page then reaches an installed copy
+  without waiting for a release. The cost is that such a copy has no checksum, signed tag or attestation, and an agent
+  that holds root acts on it. It carries no hooks or scripts, the installed `bg.sh` wins over it, and every change to
+  `main` is reviewed. For a copy from a release you've checked, or one kept at a tag: [The agent skill](#the-agent-skill) says how.
 
 ## Troubleshooting
 
