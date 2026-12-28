@@ -903,7 +903,8 @@ first.
     with the plugin, or with `skills/pvebreakglass` from this tarball, and move any details you added to it into
     your project's instructions for the agent.
   - **The plugin follows `main`** unless you add the marketplace at a tag
-    (`/plugin marketplace add sethkor/pvebreakglass@v0.6.0`): [Limits](#limits) says what that means.
+    (`/plugin marketplace add sethkor/pvebreakglass#v0.6.0`), which checks nothing: [Limits](#limits) says what
+    that means.
 - **0.5.0:** fixes from a full review of 0.4.0. Upgrade every node (`bin/pvebreakglass`, then `install`, as above) and
   the client (`bg.sh`); no config changes. What behaves differently:
   - **`ping` refuses an address outside `CLIENT_NETS`**, as `sign` does. A monitor that pings from another address
