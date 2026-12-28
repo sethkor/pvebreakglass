@@ -63,10 +63,12 @@ bg.sh stop                            # always at the end: closes the masters, d
 
 - **A code is used once, at once.** Don't write it to a file, a note, memory or a log, and don't hand it to anything
   but `bg.sh sign`.
-- **A code you sign with is on a command line**, on stdin or as an argument: your shell tool runs the whole line as
-  one command, so other local users can see it in `ps` until it's used. On a shared computer, or when the user would
-  rather not show you the code at all, they sign themselves: in a terminal, `bg.sh sign` with `BG_DIR` set to what
-  your `bg.sh dir` prints asks them for the code, and the certificate is then your session's.
+- **A code is on a command line, whoever signs.** `bg.sh` hands it to `ssh` as an argument, so other local users can
+  see it in `ps` while that request runs. One you sign with is there for longer, on stdin or as an argument: your
+  shell tool runs the whole line as one command. On a shared computer, or when the user would rather not show you
+  the code at all, they sign themselves: in a terminal, `bg.sh sign` with `BG_DIR` set to what your `bg.sh dir`
+  prints asks them for the code, and the certificate is then your session's. That keeps the code from you and
+  shortens the time it shows; it doesn't hide it from `ps`.
 - **Never ask for anything but a code:** not the authenticator's secret or its QR code, not a key's passphrase.
 - **The key in the state directory is root until the certificate expires.** Don't read, copy or move it, the
   certificate or the sockets beside it, and don't point another tool at them. `bg.sh stop` deletes them.

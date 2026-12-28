@@ -483,10 +483,12 @@ for them.
 
 Installed that way it follows `main`, and an update brings whatever `main` has then: unlike a release, it has no
 checksum, signed tag or attestation for you to check. It's a page of guidance with no hooks or scripts, but an agent
-with root acts on it, and it may describe something your release doesn't have yet (your own `bg.sh` decides). To keep
-it at a release you've checked ([Install](#install)), from the first release after 0.5.0, either add the marketplace
-at that tag, `/plugin marketplace add sethkor/pvebreakglass@vX.Y.Z`, or copy `skills/pvebreakglass` from the tarball
-into `.claude/skills/` in your project.
+with root acts on it, and it may describe something your release doesn't have yet (your own `bg.sh` decides). From the
+first release after 0.5.0 there are two ways to keep it at one release. For a page you've checked, copy
+`skills/pvebreakglass` from a tarball you verified ([Install](#install)) into `.claude/skills/` in your project.
+Adding the marketplace at the tag, `/plugin marketplace add sethkor/pvebreakglass#vX.Y.Z`
+([Claude Code's form for a branch or tag](https://code.claude.com/docs/en/discover-plugins)), only keeps it at that
+version: Claude Code fetches the tag from GitHub and checks no checksum, signature or attestation.
 
 The page holds only what's true at any site. Your own details (which nodes, which read-only tools to use instead of
 root, where changes are recorded) go in your project's instructions for the agent (`CLAUDE.md`, `AGENTS.md`), not in
@@ -817,7 +819,7 @@ How the code on main behaves today:
   ([issue 48](https://github.com/sethkor/pvebreakglass/issues/48)): a fix to the page then reaches an installed copy
   without waiting for a release. The cost is that such a copy has no checksum, signed tag or attestation, and an agent
   that holds root acts on it. It carries no hooks or scripts, the installed `bg.sh` wins over it, and every change to
-  `main` is reviewed. For a copy at a release you've checked, pin it: [The agent skill](#the-agent-skill) says how.
+  `main` is reviewed. For a copy from a release you've checked, or one kept at a tag: [The agent skill](#the-agent-skill) says how.
 
 ## Troubleshooting
 

@@ -102,8 +102,9 @@ class Page(unittest.TestCase):
             with self.subTest(line):
                 # Each is a bg.sh command, the code alone piped to it (a pipe, since sh has no here-string)
                 self.assertRegex(line, rf"^(printf '%s\\n' \d{{6}} \| )?bg\.sh ({'|'.join(verbs())})\b")
-        # And a command's name alone in code is one too (the shell's loops and `ps` are the only other single words)
-        alone = {s for s in self.spans if re.fullmatch(r"[a-z]+", s)} - {"while", "until", "ps"}
+        # And a command's name alone in code is one too (the shell's loops, `ps` and `ssh` are the only other single
+        # words)
+        alone = {s for s in self.spans if re.fullmatch(r"[a-z]+", s)} - {"while", "until", "ps", "ssh"}
         self.assertLessEqual(alone, set(verbs()))
 
     def test_settings_are_the_codes(self):
@@ -162,7 +163,7 @@ class Page(unittest.TestCase):
         self.assertIn("(skills/pvebreakglass/SKILL.md)", readme)
         self.assertNotIn("(examples/claude-skill", readme, "no link to the page's old place")
         # It follows main unless pinned: the README says so, and how to stay at a release
-        self.assertIn("/plugin marketplace add sethkor/pvebreakglass@vX.Y.Z", readme)
+        self.assertIn("/plugin marketplace add sethkor/pvebreakglass#vX.Y.Z", readme)
         limits = readme[readme.index("\n### Limits\n"):readme.index("\n## Troubleshooting\n")]
         self.assertIn("- **The agent skill's plugin follows `main`**, by the maintainer's choice", limits)
         self.assertIn("[The agent skill](#the-agent-skill)", limits)
