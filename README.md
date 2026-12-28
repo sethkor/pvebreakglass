@@ -210,7 +210,8 @@ Running it again is safe: it installs the same files and runs `install` again, w
 changed and restarts the login watcher, and a key line already there is left alone. If you gave root a key of your own
 just for this, remove it from root's `authorized_keys` once it's done: from then on, root is reached by break-glass.
 Once it's done, root has no SSH password login, so a later run logs in with break-glass ([Upgrading](#upgrading)
-shows how). Root's password itself isn't changed: it still logs in to the web UI.
+shows how). Root's password itself isn't changed: it still logs in to the web UI (with a
+second factor too, after [step 6](#6-protect-the-web-ui-login-too-recommended)).
 If a run stops once `install` has begun, the nodes that ran it may already refuse SSH passwords (unless
 `ROOT_KEY_ONLY=0`, or `install` refused before changing sshd), and it says how to finish: enrol in a node's Shell in
 the web UI, then `bg.sh sign` and run it again with `--identity`. Without `--key`, there's no client key yet, so give
@@ -218,8 +219,8 @@ one in that Shell first, or finish by hand there.
 
 ### 4. Enrol your authenticator
 
-In the Proxmox VE web UI, select a node and open **Shell** (you're already logged in to Proxmox VE, no code needed),
-then run:
+In the Proxmox VE web UI, select a node and open **Shell** (you're already logged in to Proxmox VE, so it
+asks for no pvebreakglass code), then run:
 
 ```sh
 pvebreakglass enrol
@@ -246,10 +247,39 @@ node's sshd journal has the login with the certificate's key ID:
 journalctl _UID=0 _COMM=sshd-session _COMM=sshd -o cat | grep '^Accepted publickey for root from .* ID pvebreakglass:'
 ```
 
+### 6. Protect the web UI login too (recommended)
+
+pvebreakglass covers root over SSH, not the web UI. Whoever logs in there as `root@pam` gets a root Shell on a node
+with no pvebreakglass code and no login announcement, and can enrol a new authenticator from it (that is announced).
+Until you add a second factor, root's password alone is enough for that. Proxmox VE has its own, set per user.
+
+**Before you start,** check that `bg.sh sign` works (step 5) and that you can reach a node's console. A login with a
+second factor writes to `/etc/pve`, so expect it to fail while the cluster has no quorum, recovery keys included:
+`bg.sh` and the console are then your ways in ([Without quorum](#without-quorum)).
+
+1. In the web UI, logged in as `root@pam`, go to **Datacenter → Permissions → Two Factor**.
+2. **Add → TOTP** for `root@pam`. Scan the QR code into your authenticator as a **new entry**, then type the code it
+   shows. Don't reuse the secret from step 4: separate secrets can each be replaced on their own.
+3. **Add → Recovery Keys** for `root@pam`, and keep them somewhere other than your authenticator. If you lose the
+   authenticator you lose both codes, and a recovery key is then your way back to the web Shell to
+   [re-enrol](#re-enrol-a-lost-phone-a-leaked-secret-someone-leaving). Each key works once.
+4. Stay logged in, and check in a private browser window that the login now asks for a code and accepts it. If it
+   doesn't, remove the entry in the window that's still logged in, and start again.
+
+Do the same for any other user with administrator rights. Proxmox VE turns a user's TOTP off after 8 wrong codes, until
+they log in with a recovery key. If you can still sign in with `bg.sh`, that also gets you out (with quorum):
+
+```sh
+bg.sh run node1 pveum user tfa unlock root@pam   # after too many wrong codes
+bg.sh run node1 pveum user tfa delete root@pam   # removes every second factor: add them again
+```
+
+See Proxmox VE's [two-factor documentation](https://pve.proxmox.com/pve-docs/chapter-pveum.html#pveum_tfa_auth).
+
 ## Manual setup
 
 The same setup as `setup.sh`, by hand. Each step says which part of `setup.sh` does it. Then enrol and sign in as in
-Quick start, [step 4](#4-enrol-your-authenticator) and [step 5](#5-first-sign-in).
+Quick start, [step 4](#4-enrol-your-authenticator) to [step 6](#6-protect-the-web-ui-login-too-recommended).
 
 ### 1. Copy the script and config to every node
 
@@ -651,6 +681,10 @@ Run `pvebreakglass enrol` again in a node's web Shell and type `replace`. The ol
 every node, and enrolling clears the wrong-code count everywhere. Re-enrol whenever the secret may have leaked,
 someone who could generate codes shouldn't any more, or a node that held `/etc/pve/priv` leaves the cluster.
 
+This doesn't touch the web UI's own second factor ([Quick start, step 6](#6-protect-the-web-ui-login-too-recommended)).
+If that was on the same phone, log in with a recovery key, then under **Datacenter → Permissions → Two Factor** remove
+the old TOTP entry and add a new one. Replace the recovery keys too if they may have leaked or are running out.
+
 ### Add or remove a node
 
 - **Add:** once it has joined the cluster it already sees the CA, the secret and the shared `authorized_keys`. Run
@@ -676,6 +710,9 @@ Break-glass is for bad days, so signing doesn't need quorum. Without it `/etc/pv
 secret can still be read, and the code state is kept per node: every check merges the shared copy with the node's
 own (the later last-used code, the union of wrong codes). The cost is in [Limits](#limits). Enrolling, creating or
 rotating the CA, and removing `/etc/pve/priv/pvebreakglass` all write to `/etc/pve`, so they need quorum.
+
+So does a web UI login with a second factor, by code or recovery key, and `pveum user tfa unlock` or `delete`. Without
+quorum, use `bg.sh`, or a node's own console with root's password.
 
 ## Security model
 
@@ -707,8 +744,8 @@ own to check, so whatever calls it decides who may ask.
 | A client key, no code | Lock everyone out by sending wrong codes (`MAX_FAILS` in `FAIL_WINDOW`, renewable: one more wrong code each time the oldest leaves the window); every counted wrong code is announced | Get a certificate without a code |
 | A certificate and its key | Root on **every** node that trusts the CA until it expires: full root (it limits when and from where, not what); each login announced | Use it from any other address (`source-address`), forward ports or an agent, extend or re-sign it. No revocation short of rotating the CA |
 | A relay, if you use one | Ask for a certificate with a code it intercepts, for its own key, from any `CLIENT_NETS` address it names (the node trusts its `by=`); use the per-node gap in [Limits](#limits); lock everyone out | Mint anything without a code: it holds no CA key and no secret, and every certificate is still announced |
-| Your authenticator | Generate codes | Use them without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, no code), which kills the old secret at once |
-| The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor (Proxmox VE's TFA) and keep it off untrusted networks |
+| Your authenticator | Generate codes. If it also holds the web UI's entry, then with root's password as well: log in to the web UI, the next row | Use pvebreakglass's codes without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, with a recovery key if its second factor is lost too; no pvebreakglass code), which kills the old secret at once |
+| The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor ([Quick start, step 6](#6-protect-the-web-ui-login-too-recommended)) and keep it off untrusted networks |
 | Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated **and** the authenticator re-enrolled; wipe a departed node's disks |
 | A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the code lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
 | Anyone who can reach a node's SSH port | Try logins, which sshd logs | Post a false "login" announcement with a crafted user name (the watcher matches whole lines from their start); log in, or hide a real login |
