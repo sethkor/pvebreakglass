@@ -101,8 +101,8 @@ class Page(unittest.TestCase):
         for line in lines:
             with self.subTest(line):
                 self.assertRegex(line, rf"^bg\.sh ({'|'.join(verbs())})\b")
-        # And a command's name alone in code is one too
-        alone = {s for s in self.spans if re.fullmatch(r"[a-z]+", s)} - {"while", "until"}
+        # And a command's name alone in code is one too (the shell's loops and `ps` are the only other single words)
+        alone = {s for s in self.spans if re.fullmatch(r"[a-z]+", s)} - {"while", "until", "ps"}
         self.assertLessEqual(alone, set(verbs()))
 
     def test_settings_are_the_codes(self):
