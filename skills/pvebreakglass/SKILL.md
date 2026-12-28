@@ -37,12 +37,12 @@ work to one code, one login per node and as few commands as possible.
 ## Use it through bg.sh
 
 ```sh
-bg.sh sign 123456                    # throwaway key + short-lived root certificate (or the code on stdin)
-bg.sh run node1 pveversion           # first run per node opens its master: one login, one announcement
+bg.sh sign <<< 123456                 # throwaway key + short-lived root certificate; the code on stdin, out of ps
+bg.sh run node1 pveversion            # first run per node opens its master: one login, one announcement
 bg.sh run node1 'zfs list -H -o name' # later runs reuse it: no new login
-bg.sh run node1 bash -s < script.sh  # a longer script: on stdin, as one command
-bg.sh status                         # minutes left, each node's master, logins per node
-bg.sh stop                           # always at the end: closes the masters, deletes the key and certificate
+bg.sh run node1 bash -s < script.sh   # a longer script: on stdin, as one command
+bg.sh status                          # minutes left, each node's master, logins per node
+bg.sh stop                            # always at the end: closes the masters, deletes the key and certificate
 ```
 
 - **Only through `bg.sh`:** never `ssh root@<node>` yourself, with its key or any other. A login of your own is

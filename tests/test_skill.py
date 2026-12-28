@@ -70,6 +70,7 @@ class Page(unittest.TestCase):
         doc = json.loads(read(".claude-plugin", "marketplace.json"))
         self.assertEqual(doc["name"], "pvebreakglass")
         self.assertEqual([p["name"] for p in doc["plugins"]], ["pvebreakglass"])
+        # The plugin's root is the skill's folder: Claude Code loads a SKILL.md at a plugin's root as its one skill
         plugin = doc["plugins"][0]
         self.assertTrue(plugin["source"].startswith("./"), "a path inside this repository")
         self.assertTrue(os.path.samefile(ROOT / plugin["source"], SKILL_DIR))
@@ -181,18 +182,24 @@ class Session(unittest.TestCase):
         self.assertIn(says, r.stderr)
 
     def test_the_example_session_runs_as_written(self):
-        """The first sh block: one code, three runs through one login to node1, and nothing left after stop."""
+        """The first sh block: one code, on stdin, three runs through one login to node1, and nothing left after
+        stop."""
         page = read("skills", "pvebreakglass", "SKILL.md")
         block = re.search(r"^```sh\n(.*?)^```$", page, re.MULTILINE | re.DOTALL)[1]
         self.assertEqual(len(re.findall(r"^bg\.sh run node1 ", block, re.MULTILINE)), 3)
+        self.assertRegex(block, r"(?m)^bg\.sh sign <<< 123456 ", "not as an argument, which `ps` shows")
         self.program("bg.sh", f'#!/bin/sh\nexec bash "{BG}" "$@"\n')
-        (self.state / "script.sh").write_text("true\n")
+        # The fake ssh prints what reaches its stdin too, so the script given to `bash -s` must get through run
+        self.program("ssh", test_client.FAKE_SSH.replace(
+            'print("ran " + " ".join(cmd))', 'print("ran " + " ".join(cmd)); sys.stdout.write(sys.stdin.read())'))
+        self.assertIn("sys.stdin.read()", (self.bin / "ssh").read_text())
+        (self.state / "script.sh").write_text("echo from-the-script\n")
         p = subprocess.run(["bash", "-e", "-c", block], env=self.env(), cwd=self.state, capture_output=True,
                            text=True, check=False, timeout=120, stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.sent(), ["123456"])
         self.assertEqual([c["dest"] for c in self.logins()], ["root@node1"])
-        for ran in ("ran pveversion", "ran zfs list -H -o name", "ran bash -s"):
+        for ran in ("ran pveversion", "ran zfs list -H -o name", "ran bash -s\necho from-the-script\n"):
             self.assertIn(ran, p.stdout)
         self.assertIn("certificate Valid:", p.stdout, "sign prints its validity")
         self.assertRegex(p.stdout, r"certificate: \d+ min left\nnode1: master open, 1 login\(s\)")

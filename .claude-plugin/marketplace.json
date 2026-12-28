@@ -6,7 +6,7 @@
     {
       "name": "pvebreakglass",
       "source": "./skills/pvebreakglass",
-      "description": "Teaches Claude to use break-glass root on Proxmox VE nodes through pvebreakglass's bg.sh: one code, one connection per node, no polling as root",
+      "description": "Break-glass root on Proxmox VE nodes with bg.sh: one code, one login per node, no root polling",
       "homepage": "https://github.com/sethkor/pvebreakglass",
       "license": "Apache-2.0"
     }
