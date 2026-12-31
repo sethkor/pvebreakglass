@@ -56,10 +56,10 @@ Releases come only from `main`, and only the repository owner makes one: a signe
 then **Actions → Release → Run workflow** on `main` with that version. `.github/workflows/release.yml` does the
 rest. A tag push on its own releases nothing.
 
-The release key is `pvebreakglass-release`, listed in `.github/allowed_signers` (fingerprint
-`SHA256:zdE5XRme7gitRrHpOjN0FIMpEO0sx/I4Afmh9N2mu7A`); a tag signed by any other key is refused.
-From 0.8.0 a new key signs, RSA-4096 (fingerprint `SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE`), published in
-README.md's "Install" by 0.7.0. It replaces the old line in `.github/allowed_signers` after 0.7.0 is released.
+The release key is `pvebreakglass-release`, RSA-4096, listed in `.github/allowed_signers` (fingerprint
+`SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE`); a tag signed by any other key is refused. It signs every
+release after 0.7.0. The Ed25519 key before it signed those up to 0.7.0 and is refused now; README.md's "Install" has
+both keys and the object IDs of the tags the old one signed.
 
 1. Merge a PR that sets `VERSION` and `VERSION` in `bin/pvebreakglass` to the new `X.Y.Z` (a test checks they agree)
    and adds its notes to README.md's "Upgrading".
@@ -89,5 +89,5 @@ Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s f
 `pvebreakglass-release namespaces="git" <public key>`), merged before the first tag it signs, with the key's base64
 in `tools/site-data-allow` (merged first: the site-data scan reports SSH key material and reads `main`'s allowlist),
 each `+` written `\+` and any `=` at the end left off, as the scan's match stops before it.
-A test takes an Ed25519 key there, or an RSA key of at least 3072 bits, and nothing else.
+A test takes an RSA key of at least 3072 bits there, and nothing else.
 Consumers that check the signature keep their own copy of the key, so tell them too.

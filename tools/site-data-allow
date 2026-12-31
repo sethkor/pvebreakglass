@@ -2,9 +2,10 @@
 # the finding's text. Only for what is meant to be published. CI and the pre-push hook read main's copy
 # (git show), never a branch's, so a change here only counts once it's reviewed and merged. Never add anything that
 # names a site (an address, a host, a MAC): that's what the scan is there to stop.
-# The release signing key, pvebreakglass-release (.github/allowed_signers; its private half is kept off GitHub,
-# CONTRIBUTING.md, "Releasing"): the base64 alone, + escaped, so this line isn't key material itself
+# The Ed25519 key that signed the releases up to 0.7.0 (pvebreakglass-release; README.md, "Install", still gives it):
+# the base64 alone, + escaped, so this line isn't key material itself
 AAAAC3NzaC1lZDI1NTE5AAAAIEZ\+BNY/\+JQNz4PGmbeZTzIo0xAiqzFr8cOtK3j6mN6e
-# The RSA-4096 release signing key, for releases from 0.8.0 on: the same form,
+# The RSA-4096 release signing key (.github/allowed_signers; its private half is kept off GitHub, CONTRIBUTING.md,
+# "Releasing"), for releases after 0.7.0: the same form,
 # without the trailing == (the scanner's match stops before it, so a pattern with it never matches)
 AAAAB3NzaC1yc2EAAAADAQABAAACAQDKNpzzrY6gdaNnZAToQVrjaUiYntlFM0t4NuDke\+aVd7xAt3ItNFm008iaH4Qf3B\+0LocQMiafXgsMH7nwU5wg84EXFySikDjHihA3at9R/AyLpEUSC3KW\+EnNHIC\+vXzSjkze8TcbrQ\+pUyhUmyW/NT4KfzuKskLIozCcEfz2SGQaa3U0WjOzyhQjWFtsnk7F1HzHU2J5mo3lG1antrtCfdXXma9WdxwvXONp0Pq99XonOmLlqxxBYmDPw3UmsyjYBYE6wNLg0lpY6kVw6KHm8yERuqD1HQXkf6THOtHlYvPo\+Xd0D0sKOut2ibrK/L8D55PbsLwUuaJOp9HXb1aMIRBxKNyrD0HCYYKZPcWOd2PHtqPpuzKVpOFVc/5xT6JZWkg2Z8lfirmNTw8MHQp8xELTfqzUq0BqLc5sVwXdj71yBfv6WdKKeHW7AReLisL6MNGlg3aLH1qphf5f7bomTvTaCzeQyqO5T8KpBG/AhgY6hZcWMJ4azKPR1Kqy\+e\+JDH83R5tAbXBfiL8MYxqyTtk4usCkRQPZLzNqdtyQrg8vgT2by4UG38cHuxiJw4t3WoYtmbavOv/pcSRy94RAYa/X4rH91INvxZGJIt9/aOvdIXBCTB56VOa91e5lIg\+L3evJckdKlfCc3w0CatabLGkEkUGbbi68CEUg2kfpTQ
