@@ -602,8 +602,9 @@ source. If a real key differs, it's refused safely: `install` removes the CA it 
 >
 > **After December 31, 2032:** quantum-vulnerable public-key algorithms are planned to be generally disallowed.
 
-That page dates from December 2026 and is newer than the draft of NIST IR 8547 (November 2024), whose later dates (2030
-and 2035) it brings forward. So RSA and P-384 are stopgaps, and Ed25519 is the first to go.
+That page dates from December 2026 and is newer than the draft of NIST IR 8547 (November 2024), whose later dates
+(2030 and 2035) it brings forward. NIST can change the page after that reading: check it before you plan by these
+dates. So RSA and P-384 are stopgaps, and Ed25519 is the first to go.
 
 The two ML-DSA types are hybrids: a signature holds only if both halves do, so they stand as long as either half
 does. The CA matters most, since it has no expiry and signs root's certificates; a throwaway key is worth an attacker's
@@ -626,6 +627,10 @@ key. It can't ask the other nodes, so keep them on one OpenSSH release.
 ```sh
 pvebreakglass install [--create-ca [--ca-type TYPE]]
                                          # set this node up (the CA only with --create-ca, on one node, once)
+pvebreakglass install --new-ca [--ca-type TYPE]
+                                         # rotate the CA: make a second one, trusted beside the first
+pvebreakglass install --sign-with new|old    # which of the two signs
+pvebreakglass install --drop-ca          # keep only the one that signs
 pvebreakglass enrol                      # a new authenticator secret, as root in a terminal ("enroll" works too)
 pvebreakglass status                     # what's set up here, and the code state: last use, wrong codes, lockout
 pvebreakglass watch-root                 # the login watcher (its systemd unit runs it)
@@ -664,7 +669,8 @@ point the check at another secret.
 | File | What |
 |---|---|
 | `/etc/pve/priv/pvebreakglass/ca`, `ca.pub` | The SSH CA (RSA of 4096 bits unless `--ca-type` says otherwise, no passphrase, no expiry). Only with `--create-ca`, on one node: pmxcfs shares it with the rest |
-| `/etc/ssh/pvebreakglass-ca.pub` | A copy of the CA's public key |
+| `/etc/pve/priv/pvebreakglass/ca-new`, `ca-new.pub`, `ca-signs-with` | Only while the CA is [rotated with an overlap](#with-an-overlap): the second CA, and which one signs |
+| `/etc/ssh/pvebreakglass-ca.pub` | A copy of the CA's public key; of both CAs' during a rotation with an overlap |
 | `/etc/ssh/sshd_config.d/pvebreakglass-ca.conf` | `TrustedUserCAKeys /etc/ssh/pvebreakglass-ca.pub`: sshd accepts this CA's certificates |
 | `/etc/ssh/sshd_config.d/00-pvebreakglass-key-only.conf` | With `ROOT_KEY_ONLY=1` only: `PermitRootLogin prohibit-password`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no` |
 | `/etc/systemd/system/pvebreakglass-watch-root.service` | The login watcher, enabled and (re)started |
@@ -718,7 +724,8 @@ Then, once for the cluster: delete the `pvebreakglass sign` lines from root's `a
 Each announcement reads `<icon> pvebreakglass (<node>): <who>: <what>`, where `<who>` is `<name>@<address>` for a
 request, `root` for `check-code`, `sshd` for a login and `enrol` for an enrolment. Announced:
 
-- a root certificate issued: valid until, the address it's tied to, its serial
+- a root certificate issued: valid until, the address it's tied to, its serial, and a reminder while the CA is being
+  [rotated with an overlap](#with-an-overlap)
 - a wrong or reused code, with the count (`2/5`), and the lockout when the count reaches `MAX_FAILS`, for `sign`
   and `check-code` alike
 - every login made with a certificate (by the watcher), one made while the watcher was stopped or restarting included:
@@ -743,7 +750,7 @@ Where to look on a node:
 - sshd's own line for each login with a certificate, with its key ID `pvebreakglass:<name>@<address>:<serial>`
   (the serial is the Unix time it was issued). Logged by root, anchored and for `root` only, so a crafted user
   name doesn't match; the line ends with the signing CA's fingerprint, which should be the one
-  `pvebreakglass status` shows:
+  `pvebreakglass status` shows (one of the two, during a rotation):
 
   ```sh
   journalctl _UID=0 _COMM=sshd-session _COMM=sshd -o cat | grep '^Accepted publickey for root from .* ID pvebreakglass:'
@@ -759,9 +766,42 @@ pass.
 
 ### Rotate the CA
 
-There's no revocation list: rotating the CA is the only way to kill a certificate before it expires. Rotate when a
-node that held `/etc/pve/priv` leaves the cluster or is reinstalled, on suspected compromise, or if the CA file is
-lost. Needs quorum.
+There's no revocation list: rotating the CA is the only way to kill a certificate before it expires. There are two ways,
+and both need quorum:
+
+- **[With an overlap](#with-an-overlap)**, to move to another [key type](#key-types) or as routine: every node trusts
+  the old and the new CA until you've seen the new one work, so break-glass is never without a way in.
+- **[At once](#at-once)**, when the old CA key may be in someone else's hands: a node that held `/etc/pve/priv` has left
+  the cluster or been reinstalled, a compromise is suspected, or the CA file is lost. An overlap would keep the
+  old key good for root.
+
+#### With an overlap
+
+Every node needs a release that knows `install --new-ca` ([Upgrading](#upgrading)): an older one trusts and signs with
+the old CA only.
+
+1. **Have another way in on each node** until you're done, and try it: its console with root's password, or the web UI's
+   Shell.
+2. **Check the type.** `pvebreakglass status` on **every** node must list the new CA's type in `CA types sshd takes`.
+3. **Make the new CA**, on one node: `pvebreakglass install --new-ca` (`--ca-type TYPE` for another type than `rsa`).
+   The old one still signs.
+4. **Trust both on every node:** `pvebreakglass install` on every other node. Then `pvebreakglass status` on each must
+   say `sshd trust: this CA and the second`, with the same two fingerprints everywhere. Don't go on while a node is
+   missing: once the new CA signs, that node takes no new certificate.
+5. **Sign with the new one**, on one node: `pvebreakglass install --sign-with new`. It counts for every node at once,
+   but it asks only its own node's sshd whether it trusts the new CA: no node can read another's sshd files, so step 4's
+   check is yours to make, and the command says so. `--sign-with old` goes back.
+6. **Prove it on every node:** `bg.sh stop`, `bg.sh sign`, then `bg.sh run <node> true` for each node. sshd's line for
+   the login ends with the new CA's fingerprint.
+7. **Drop the old one:** `pvebreakglass install --drop-ca` on one node, which deletes the CA that doesn't sign, then
+   `pvebreakglass install` on every other node, straight away: each trusts the old CA until its own `install`.
+   `pvebreakglass status` on each must say `sshd trust: this CA`, with no second CA.
+
+To give up before step 5 (or after `--sign-with old`), run step 7: it's then the new CA that is deleted. If a step
+fails or is cut off, run it again. If `--new-ca` then says the CA is there already, plain `pvebreakglass install`
+finishes that step.
+
+#### At once
 
 1. If the new CA is to be of another type than `rsa`, check first that `pvebreakglass status` on **every** node lists
    that type in `CA types sshd takes`: `install` asks only its own node's sshd, and a node that refuses the new CA is
@@ -769,11 +809,12 @@ lost. Needs quorum.
 2. On one node:
 
    ```sh
-   cd /etc/pve/priv/pvebreakglass && mv ca ca.old && mv ca.pub ca.pub.old
+   cd /etc/pve/priv/pvebreakglass && rm -f ca-new ca-new.pub ca-signs-with && mv ca ca.old && mv ca.pub ca.pub.old
    pvebreakglass install --create-ca    # --ca-type TYPE for another type than rsa
    ```
 
-   If it refuses the type, nothing was made: give one the node takes, or move the two files back.
+   (The `rm` is for a rotation with an overlap that was under way: its new CA key was in the same place.) If it refuses
+   the type, nothing was made: give one the node takes, or move the two files back.
 
 3. On every other node: `pvebreakglass install`. A node that's down keeps trusting the old CA until you do this on
    it.
@@ -797,8 +838,8 @@ the old TOTP entry and add a new one. Replace the recovery keys too if they may 
   none). Give `--webhook` whenever the config sets `NOTIFY_WEBHOOK_FILE`: each node has its own copy of that file, and
   without it the new node only logs its certificates and logins, never announces them. Or by hand: copy the script,
   the config and the webhook file to it and run `pvebreakglass install`. Then add it to `BG_NODES` on the clients.
-- **Remove:** take it out of `BG_NODES`. Its disks hold a copy of `/etc/pve/priv`, so rotate the CA, re-enrol, and wipe
-  them.
+- **Remove:** take it out of `BG_NODES`. Its disks hold a copy of `/etc/pve/priv`, so rotate the CA [at once](#at-once),
+  re-enrol, and wipe them.
 
 ### Add or remove a client
 
@@ -806,7 +847,7 @@ the old TOTP entry and add a new one. Replace the recovery keys too if they may 
   [Manual setup, step 4](#4-give-a-client-its-key)); widen `CLIENT_NETS` on every node if it connects from a new
   network.
 - **Remove:** delete its line from root's `authorized_keys`. A certificate it already holds keeps working until it
-  expires (at most `CERT_MINUTES`); rotate the CA to cut that short.
+  expires (at most `CERT_MINUTES`); [rotate the CA](#rotate-the-ca) to cut that short.
 
 ### Without quorum
 
@@ -854,7 +895,8 @@ own to check, so whatever calls it decides who may ask.
 | A relay, if you use one | Ask for a certificate with a code it intercepts, for its own key, from any `CLIENT_NETS` address it names (the node trusts its `by=`); use the per-node gap in [Limits](#limits); lock everyone out | Mint anything without a code: it holds no CA key and no secret, and every certificate is still announced |
 | Your authenticator | Generate codes. If it also holds the web UI's entry, then with root's password as well: log in to the web UI, the next row | Use pvebreakglass's codes without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, with a recovery key if its second factor is lost too; no pvebreakglass code), which kills the old secret at once |
 | The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor ([Quick start, step 6](#6-protect-the-web-ui-login-too-recommended)) and keep it off untrusted networks |
-| Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated **and** the authenticator re-enrolled; wipe a departed node's disks |
+| Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated [at once](#at-once) **and** the authenticator re-enrolled; wipe a departed node's disks |
+| An old CA's key, while the CA is [rotated with an overlap](#with-an-overlap) | Sign root certificates that every node still trusts, without a code, as before the rotation; each login is announced, and with no note, since sshd trusts that CA | Nothing on a node once `--drop-ca` and then `install` there have dropped it. So drop it as soon as the new one is proven, and don't overlap at all if the key may be out |
 | A way to break the CA's algorithm (a large enough quantum computer, for RSA, P-384 or Ed25519) | Work out the CA key from its public half, which isn't secret, and sign root certificates without a code, until the CA is rotated. The same way in for a client key asks for a certificate, but still needs a code | Break a hybrid CA (`mldsa44-ed25519`, `mldsa87-p384`) by breaking one of its halves. Choose the CA's type with that in mind: [Key types](#key-types) |
 | A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the code lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
 | Anyone who can reach a node's SSH port | Try logins, which sshd logs | Post a false "login" announcement with a crafted user name (the watcher matches whole lines from their start); log in, or hide a real login |
@@ -869,6 +911,15 @@ How the code on main behaves today:
   cost availability exactly when break-glass is needed.
 - **Full root.** A certificate limits when and from where, not what.
 - **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
+- **Two CAs during an overlap are two keys to root.** Both are trusted on every node, so sshd is only as strong as the
+  weaker: moving to a hybrid CA gains nothing until the old one is dropped on every node. Nothing ends an overlap by
+  itself, but until `--drop-ca` every announcement of a certificate says that two CAs are trusted. That reminder ends
+  for the whole cluster with `--drop-ca` on the first node, while every other node trusts the old CA until its own
+  `install`: its key is deleted by then, so only a copy taken earlier could still sign. On a node that was missed,
+  `status` says `sshd trust: a DIFFERENT key (run install)`, so check each one ([step 7](#with-an-overlap)).
+  `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no first
+  one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed). That exposure
+  is the price of never being without a way in while the CA changes; rotating [at once](#at-once) has no overlap.
 - **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
   release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless
   you make those of a newer type. The CA is the one that lasts and that signs for root. The hybrids need OpenSSH 10.6
@@ -878,7 +929,7 @@ How the code on main behaves today:
   `_COMM` `sshd` or `sshd-session`), and announces one only when the whole line is a certificate login for root
   (`Accepted publickey for root from ...`, matched from its start, so a crafted user name that sshd logs as
   "Invalid user ..." doesn't count). Every such login is announced; if its CA (the fingerprint at the line's end)
-  isn't the one this node's sshd trusts, or that can't be read, the announcement says so. The watcher keeps its place
+  isn't one this node's sshd trusts, or that can't be read, the announcement says so. The watcher keeps its place
   in the journal, so after a stop, a crash or a reboot it announces the logins it missed, late and with their time.
   It can't announce a login that has gone from the journal by then (rotated out, or a journal kept only in memory and a
   reboot), and if it's killed while announcing one it announces that one twice. If its saved place can't be used, it
@@ -939,7 +990,7 @@ use another type.
 - The login comes from a different address than the request did, for example IPv6 for one and IPv4 for the other,
   or a different route. The certificate works only from the address that asked.
 - The certificate has expired (`bg.sh status`), or the CA was rotated since.
-- The node isn't set up, or trusts another CA: `pvebreakglass status` on it.
+- The node isn't set up, or trusts another CA, or not yet the new one of a rotation: `pvebreakglass status` on it.
 - That node's sshd doesn't accept `BG_KEY_TYPE`'s type: `sign` asks only the node that signs. Use another type.
 - An RSA CA or throwaway key is smaller than that node's `RequiredRSASize`, if its sshd config raises that above the
   4096 bits made here. Neither `install` nor `sign` checks it.
@@ -986,7 +1037,8 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
-- **The next release:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)).
+- **The next release:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)),
+  and a CA rotation [with an overlap](#with-an-overlap).
   Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519
   keys. What's different:
   - **A new CA is RSA of 4096 bits**, not Ed25519, unless `--ca-type` says otherwise. An older release's `install`
@@ -995,7 +1047,9 @@ first.
     older node refuses the key, though without spending the code.
   - **`install` works with OpenSSH 10.4 and later**, whose `sshd -T` prints setting names in mixed case. Older releases
     fail their check there and put sshd's files back.
-  - **`status` has two more lines**, `CA type` and `CA types sshd takes`.
+  - **`status` has two more lines**, `CA type` and `CA types sshd takes`, and during a rotation the second CA's.
+  - **Don't go back to an older release during a rotation**: its `install` trusts, and its `sign` uses, only the CA in
+    `ca`, which is the old one until `--drop-ca`.
 - **0.6.0:** the agent skill moved and became a Claude Code plugin ([The agent skill](#the-agent-skill)).
   `bin/pvebreakglass` and `bg.sh` behave as in 0.5.0, so upgrading the nodes changes only the version `status` and
   `ping` report; no config changes. What's different:

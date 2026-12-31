@@ -198,7 +198,7 @@ for i in "${!nodes[@]}"; do
 done
 # This release's pvebreakglass, from a temporary directory, must accept the config each node will have (--config, or
 # its own), before any node gets the new script; its status on the first node also says whether there's a CA,
-# and on each node which types of CA its sshd takes (the cluster has one CA, so its type must suit every node)
+# and on each node which types of CA its sshd takes (each must take the cluster's CA, two in a rotation)
 ca0=""
 for i in "${!nodes[@]}"; do
   (( fail == 0 )) || break
@@ -214,12 +214,20 @@ for i in "${!nodes[@]}"; do
   fi
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
   takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
-  if (( create )); then want=${ca_type:-$default_ca_type}; else want=$(sed -n 's/^CA type: //p' <<< "$out"); fi
-  if [[ $want == "not one it takes" ]]; then
-    echo "$n: the cluster's CA public key isn't of a type pvebreakglass $version takes (README, Key types)"; fail=1; continue
+  # A second CA with no first one: install would refuse, but only after step 2's changes. With both, a rotation is under
+  # way: refused below, as any cluster that has a CA
+  if (( create )) && grep -q '^CA: none' <<< "$out" && grep -q '^Second CA: ' <<< "$out"; then
+    echo "$n: a second CA is there, from a rotation that wasn't finished (README, Rotate the CA)"; fail=1; continue
   fi
-  if [[ -n $want && " $takes " != *" $want "* ]]; then
-    echo "$n: its sshd doesn't take a CA of type $want (it takes: ${takes:-?})"; fail=1; continue
+  if (( create )); then want=${ca_type:-$default_ca_type}; else want=$(sed -nE 's/^(Second )?CA type: //p' <<< "$out"); fi
+  bad=""
+  while read -r w; do   # two while the CA is being rotated
+    [[ -z $w || " $takes " == *" $w "* ]] || bad=$w
+  done <<< "$want"
+  if [[ $bad == "not one it takes" ]]; then
+    echo "$n: the cluster's CA public key isn't of a type pvebreakglass $version takes (README, Key types)"; fail=1; continue
+  elif [[ -n $bad ]]; then
+    echo "$n: its sshd doesn't take a CA of type $bad (it takes: ${takes:-?})"; fail=1; continue
   fi
   echo "$n: config accepted"
 done
@@ -367,7 +375,7 @@ for i in "${!nodes[@]}"; do
   p=""
   [[ -n $ca && $ca != none* ]] || p+="; no CA"
   [[ $ca == "$ca0" ]] || p+="; a different CA from ${nodes[0]}'s"
-  [[ $trust == "this CA" ]] || p+="; sshd trust: ${trust:-?}"
+  [[ $trust == "this CA" || $trust == "this CA and the second" ]] || p+="; sshd trust: ${trust:-?}"
   [[ $watch == active ]] || p+="; watcher: ${watch:-?}"
   [[ $cfg == "$cfg0" ]] || p+="; a different config from ${nodes[0]}'s"
   if [[ -n $p ]]; then

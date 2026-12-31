@@ -61,8 +61,12 @@ FAKE_SSH = textwrap.dedent(r'''
         print("CA: " + (env("FAKE_CA_" + host) or ca.read_text() if ca.exists() else "none (install --create-ca)"))
         if ca.exists():
             print("CA type: " + env("FAKE_CA_TYPE", "ed25519"))
+        if env("FAKE_SECOND"):
+            print("Second CA: SHA256:fp2, trusted too, doesn't sign (a rotation)")
+            print("Second CA type: " + env("FAKE_SECOND"))
         print("CA types sshd takes: " + env("FAKE_TAKES_" + host, "rsa ecdsa-p384 ed25519"))
-        print("sshd trust: " + ("this CA" if installed.exists() else "not installed (run install)"))
+        trusts = "this CA and the second" if env("FAKE_SECOND") else "this CA"
+        print("sshd trust: " + (trusts if installed.exists() else "not installed (run install)"))
         print("watcher: " + ("active" if installed.exists() else "inactive"))
         if ";" in cmd:
             print("config: " + env("FAKE_CFG_" + host, "0123456789abcdef"))
@@ -334,6 +338,30 @@ class Setup(unittest.TestCase):
         r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_CA_TYPE="not one it takes")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("n1: the cluster's CA public key isn't of a type", r.stdout)
+        self.assertEqual(self.changes(), [])
+
+    def test_an_upgrade_while_the_ca_is_rotated(self):
+        """Both CAs' types are checked on every node, and sshd trusting both is as good as trusting the one."""
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_SECOND="mldsa87-p384",
+                           FAKE_TAKES_n1="ed25519 mldsa87-p384")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n2: its sshd doesn't take a CA of type mldsa87-p384", r.stdout)
+        self.assertEqual(self.changes(), [])
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_SECOND="rsa")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_second_ca_left_over_without_a_first(self):
+        (self.tmp / "state" / "ca").unlink()
+        r = self.run_setup("--config", str(self.config), "--create-ca", "n1", "n2", FAKE_SECOND="rsa")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n1: a second CA is there", r.stdout)
+        self.assertEqual(self.changes(), [])
+
+    def test_create_ca_during_a_rotation(self):
+        r = self.run_setup("--config", str(self.config), "--create-ca", "n1", "n2", FAKE_SECOND="rsa")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the cluster has a CA already", r.stdout)
+        self.assertNotIn("a second CA is there", r.stdout)
         self.assertEqual(self.changes(), [])
 
     def test_identity_for_a_cluster_already_set_up(self):

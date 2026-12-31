@@ -28,8 +28,9 @@ In scope: `bin/pvebreakglass`, `client/bg.sh`, the examples and the documented s
 vulnerability.
 
 Known and documented, so not a new report: the per-node lock and the per-node state without quorum, no revocation
-short of rotating the CA, a CA with no expiry whose type (RSA, P-384 or Ed25519) isn't post-quantum,
-announcements that can fail open, and that root on any node can read the CA and the secret ([Limits](README.md#limits)).
+short of rotating the CA, a CA with no expiry whose type (RSA, P-384 or Ed25519) isn't post-quantum, an
+old CA that stays trusted until a rotation with an overlap drops it, announcements that can fail open, and that root on
+any node can read the CA and the secret ([Limits](README.md#limits)).
 
 Out of scope: Proxmox VE, OpenSSH and Debian themselves (report those upstream), and anyone who already has root on
 a node.
