@@ -76,7 +76,9 @@ class KeyType:
 
 # By the names --ca-type (and the client's BG_KEY_TYPE) take. The two ML-DSA ones are hybrids with a classical key:
 # mldsa44-ed25519 is in OpenSSH 10.6 (as a CA by default from 10.6p2) and mldsa87-p384 in 10.7; their certificate names
-# have no -v01@openssh.com
+# have no -v01@openssh.com. mldsa87-p384 is untested against a real key until OpenSSH 10.7 is available: its names and
+# key_type's layout are from 10.7's source. A real key that differs is refused before a code is spent, and by install
+# before sshd or an existing CA is touched (ensure_ca removes the CA it just made)
 KEY_TYPES = {
     "rsa": KeyType("ssh-rsa", ("-t", "rsa", "-b", "4096"), "rsa-sha2-512",
                    ("rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com")),
@@ -927,6 +929,10 @@ def ensure_ca(cfg, create, kind=None):
     if not pub:
         pub, missing = " ".join(_run(["ssh-keygen", "-y", "-f", ca]).stdout.split()[:2]), True
     found = ca_kind(pub)
+    if not found and made:   # never leave a CA that can't be used: the next install would find it, and refuse
+        for f in (ca, ca + ".pub"):
+            if os.path.lexists(f):
+                os.unlink(f)
     if not found:
         raise SetupError(f"{ca}.pub isn't a public key of a type it takes ({', '.join(KEY_TYPES)}; RSA of at least "
                          f"{RSA_BITS[0]} bits)")

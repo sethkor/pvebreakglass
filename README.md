@@ -579,15 +579,32 @@ accepts. For the other two, pvebreakglass takes these types and no others. The n
 | `ecdsa-p384` | ECDSA on P-384 | `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp384-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
 | `ed25519` | Ed25519 | `ssh-ed25519`, `ssh-ed25519-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
 | `mldsa44-ed25519` | ML-DSA-44 and Ed25519 together | `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert` | 10.6; as a CA 10.6p2 |
-| `mldsa87-p384` | ML-DSA-87 and ECDSA P-384 together | `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert` | 10.7 |
+| `mldsa87-p384` | ML-DSA-87 and ECDSA P-384 together | `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert` | 10.7. **Untested against a real key** until a machine with 10.7 is available |
 
 Proxmox VE 9 is built on Debian 13, whose OpenSSH is 10.0: it takes the first three. Some OpenSSH releases before 10.6
 make an experimental form of `mldsa44-ed25519`, named `ssh-mldsa44-ed25519@openssh.com`. It isn't the same type:
 `install`, `sign` and `bg.sh` refuse it.
 
-**Which to choose.** NIST's [transition timeline](https://csrc.nist.gov/projects/crypto-transitions) (as read on
-31 December 2026) has Ed25519 and P-256 deprecated now and disallowed after 2027, RSA and P-384 deprecated after 2028, and
-all of them disallowed after 2032: a large enough quantum computer breaks every one. So RSA and P-384 are stopgaps.
+What pvebreakglass knows of `mldsa87-p384` (its names, and the layout it checks a key against) comes from OpenSSH 10.7's
+source. If a real key differs, it's refused safely: `install` removes the CA it just made and changes nothing else, and
+`sign` refuses before the code is spent.
+
+**Which to choose.** NIST's [Cryptographic Transitions page](https://csrc.nist.gov/projects/crypto-transitions), read on
+31 December 2026, says:
+
+> **Now:** elliptic-curve cryptography on curves smaller than 384 bits, including P-256 and Ed25519, is deprecated. NIST
+> recommends migrating off these curves now. [...]
+>
+> **After December 31, 2027:** those elliptic curves are disallowed. [...]
+>
+> **After December 31, 2028:** other quantum-vulnerable public-key algorithms, such as RSA and elliptic-curve
+> cryptography on P-384 and larger curves, are deprecated.
+>
+> **After December 31, 2032:** quantum-vulnerable public-key algorithms are planned to be generally disallowed.
+
+That page dates from December 2026 and is newer than the draft of NIST IR 8547 (November 2024), whose later dates (2030
+and 2035) it brings forward. So RSA and P-384 are stopgaps, and Ed25519 is the first to go.
+
 The two ML-DSA types are hybrids: a signature holds only if both halves do, so they stand as long as either half
 does. The CA matters most, since it has no expiry and signs root's certificates; a throwaway key is worth an attacker's
 time only while its certificate lasts.

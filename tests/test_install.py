@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _pbg import KEYS, config, pbg, rsa_line
+from _pbg import KEYS, POINT, config, line, pbg, rsa_line
 
 CA_PUB = KEYS["rsa"]   # what --create-ca makes by default
 # What sshd -T prints as casignaturealgorithms: Debian 13's 10.0, then 10.7's, which has both hybrids
@@ -198,6 +198,18 @@ class InstallTest(unittest.TestCase):
                     pbg.install(self.cfg, ["--create-ca", "--ca-type", kind])
                 self.assertFalse(pathlib.Path(self.cfg.ca).exists())
                 self.assertFalse(any(c[:2] == ["ssh-keygen", "-q"] for c in self.sys.calls))
+
+    def test_a_new_ca_whose_key_isnt_laid_out_as_expected(self):
+        """What a real mldsa87-p384 key would meet if it isn't what 10.7's source says: refused, and nothing left."""
+        self.sys.signs = SIGNS_10_7
+        with mock.patch.dict(KEYS, {"mldsa87-p384": line("ssh-mldsa87-p384", b"\x01" * 2592 + POINT)}), \
+                self.assertRaisesRegex(pbg.SetupError, "isn't a public key of a type it takes"):
+            pbg.install(self.cfg, ["--create-ca", "--ca-type", "mldsa87-p384"])
+        self.assertEqual(os.listdir(self.cfg.priv_dir), [])
+        for p in self.files:
+            self.assertIsNone(self.read(p), p)
+        self.assertNotIn(["systemctl", "reload", "ssh"], self.sys.calls)
+        pbg.install(self.cfg, ["--create-ca"])   # and another type can still be made
 
     def test_the_clusters_ca_of_a_type_this_node_doesnt_take(self):
         """Made on a node with a newer sshd: this node's sshd files stay as they are."""
