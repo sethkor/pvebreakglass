@@ -53,6 +53,7 @@ script=$here/bin/pvebreakglass
 [[ -f $script ]] || die "no $script: run setup.sh from the unpacked release or a clone"
 pbg=/usr/local/sbin/pvebreakglass
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$script")
+default_ca_type=$(sed -n 's/^CA_TYPE = "\([^"]*\)".*/\1/p' "$script")
 
 domain="" config="" webhook="" key="" as=client from="" identity="" create=0 ca_type="" yes=0 nodes=()
 while (( $# )); do
@@ -213,7 +214,7 @@ for i in "${!nodes[@]}"; do
   fi
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
   takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
-  if (( create )); then want=${ca_type:-rsa}; else want=$(sed -n 's/^CA type: //p' <<< "$out"); fi
+  if (( create )); then want=${ca_type:-$default_ca_type}; else want=$(sed -n 's/^CA type: //p' <<< "$out"); fi
   if [[ $want == "not one it takes" ]]; then
     echo "$n: the cluster's CA public key isn't of a type pvebreakglass $version takes (README, Key types)"; fail=1; continue
   fi
@@ -243,7 +244,7 @@ if [[ -n $key ]]; then
   echo "- ping every node with $key's key, and stop before pvebreakglass install if one fails"
 fi
 if (( create )); then
-  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA, type ${ca_type:-rsa})"
+  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA, type ${ca_type:-$default_ca_type})"
   (( ${#nodes[@]} == 1 )) || echo "- ${nodes[*]:1}: pvebreakglass install"
 else
   echo "- ${nodes[*]}: pvebreakglass install (the cluster's CA: $ca0)"

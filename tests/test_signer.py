@@ -19,6 +19,7 @@ from unittest import mock
 from _pbg import KEYS, POINT, RFC_SECRET, ROOT, config, line, pbg, rsa_line
 
 T0 = 1_800_000_000.0   # a fixed "now", on a step boundary
+OFF_CURVE = POINT[:-1] + b"\x5e"   # a point's shape, but its y is one less than POINT's
 
 
 def code_at(t):
@@ -695,6 +696,11 @@ class KeyTypeTest(unittest.TestCase):
                          ("a compressed point", line("ecdsa-sha2-nistp384", b"nistp384", b"\x02" + b"\x01" * 48)),
                          ("not a point", line("ecdsa-sha2-nistp384", b"nistp384", b"\x05" + POINT[1:])),
                          ("no curve", line("ecdsa-sha2-nistp384", POINT)),
+                         ("a point off the curve", line("ecdsa-sha2-nistp384", b"nistp384", OFF_CURVE)),
+                         ("ML-DSA-87 and a point off the curve",
+                          line("ssh-mldsa87-p384", b"\x01" * 2592 + b"\0\0\0\x61" + OFF_CURVE)),
+                         ("the point 0, 0", line("ecdsa-sha2-nistp384", b"nistp384", b"\x04" + bytes(96))),
+                         ("an empty point", line("ecdsa-sha2-nistp384", b"nistp384", b"")),
                          ("a short ed25519", line("ssh-ed25519", b"\x01" * 31)),
                          ("ed25519 and more", line("ssh-ed25519", b"\x01" * 32, b"")),
                          ("ML-DSA-44 alone", line("ssh-mldsa44-ed25519", b"\x01" * 1312)),
@@ -723,9 +729,9 @@ class KeyTypeTest(unittest.TestCase):
         self.assertLess(max(len(pub.split()[1]) for pub in (*KEYS.values(), rsa_line(16384))), pbg.KEY_B64)
         # base64 whose last character has bits over: it decodes to the same key, and only one way of writing it counts
         word, b64 = KEYS["mldsa87-p384"].split()
-        self.assertTrue(b64.endswith("E="), b64[-4:])
-        self.assertEqual(base64.b64decode(b64[:-2] + "F="), base64.b64decode(b64))
-        self.assertIsNone(pbg.key_type(word, b64[:-2] + "F="))
+        self.assertTrue(b64.endswith("8="), b64[-4:])
+        self.assertEqual(base64.b64decode(b64[:-2] + "9="), base64.b64decode(b64))
+        self.assertIsNone(pbg.key_type(word, b64[:-2] + "9="))
 
 
 class SignTest(unittest.TestCase):
@@ -785,19 +791,28 @@ class SignTest(unittest.TestCase):
         self.assertIn("not a ssh-rsa public key of at least 3072 bits", str(e.exception.code))
         self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
 
-    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
     def test_a_point_off_the_curve_is_refused_before_the_code_is_spent(self):
-        """KEYS' P-384 key has the right shape, but its point isn't on the curve: only a real ssh-keygen says so."""
-        pub = KEYS["ecdsa-p384"]
-        self.assertEqual(pbg.key_type(*pub.split()), "ecdsa-p384")
-        accepts = {"pubkeyacceptedalgorithms " + ",".join(pbg.KEY_TYPES["ecdsa-p384"].logs_in)}
-        r = pbg.Run(self.cfg, "alice@192.0.2.10")
-        with mock.patch.object(pbg, "effective", return_value=accepts), mock.patch.object(pbg.Run, "post") as post, \
-                self.assertRaises(SystemExit) as e:
-            pbg.sign(r, [code_at(time.time()), *pub.split()])
-        self.assertIn("can't read that ecdsa-sha2-nistp384 key", str(e.exception.code))
-        post.assert_not_called()
-        self.assertEqual(pbg.load_state(self.cfg)["last"], 0)
+        """By the signer's own arithmetic: no command is run."""
+        with mock.patch.object(pbg, "effective") as effective, self.assertRaises(SystemExit) as e:
+            self.sign("alice@192.0.2.10", pub=line("ecdsa-sha2-nistp384", b"nistp384", OFF_CURVE))
+        self.assertIn("not a ", str(e.exception.code))
+        effective.assert_not_called()
+        self.assertEqual((self.posts, self.calls), ([], []))
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
+
+    def test_nothing_reads_the_key_before_the_code_is_accepted(self):
+        """With a wrong code, no command is given a key of any type, and sshd is asked by address only."""
+        accepts = {"pubkeyacceptedalgorithms " + ",".join(a for t in pbg.KEY_TYPES.values() for a in t.logs_in)}
+        wrong = f"{(int(code_at(T0)) + 1) % 10**6:06d}"
+        for kind, pub in KEYS.items():
+            for f in (self.cfg.shared_state, self.cfg.local_state):
+                pathlib.Path(f).unlink(missing_ok=True)
+            with self.subTest(kind=kind), mock.patch.object(pbg, "effective", return_value=accepts) as effective:
+                with self.assertRaises(SystemExit):
+                    self.sign("alice@192.0.2.10", code=wrong, pub=pub)
+                self.assertEqual(self.calls, [])
+                for c in effective.call_args_list:
+                    self.assertEqual(c, mock.call(ipaddress.ip_address("192.0.2.10")))
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
     def test_real_keys_and_certificates(self):

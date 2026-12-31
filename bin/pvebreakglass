@@ -91,7 +91,7 @@ KEY_TYPES = {
                             ("ssh-mldsa87-p384-cert",)),
 }
 KEY_WORDS = {t.word: name for name, t in KEY_TYPES.items()}
-CA_TYPE = "rsa"            # what --create-ca makes without --ca-type
+CA_TYPE = "rsa"            # what --create-ca makes without --ca-type (setup.sh reads it from this line)
 RSA_BITS = (3072, 16384)   # an RSA key's size: the least taken here, and the most OpenSSH takes
 KEY_B64 = 4096             # characters: the longest key of these types (mldsa87-p384) has 3624 in base64
 
@@ -236,6 +236,19 @@ def load_config(path=None):
 
 # --- keys ------------------------------------------------------------------------------------------------------------
 
+P384_P = 2**384 - 2**128 - 2**96 + 2**32 - 1   # the curve y^2 = x^3 - 3x + b mod p (NIST SP 800-186)
+P384_B = 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
+
+
+def p384_point(p):
+    """Whether these bytes are an uncompressed point on P-384. ssh-keygen would check that when it signs, with the code
+    spent (some releases also refuse a coordinate of 192 bits or fewer, so this does too); asking it sooner would have
+    OpenSSH read a key, as root, from a client whose code isn't checked yet."""
+    x, y = int.from_bytes(p[1:49], "big"), int.from_bytes(p[49:], "big")
+    return (len(p) == 97 and p[0] == 4 and 192 < x.bit_length() and 192 < y.bit_length() and x < P384_P and y < P384_P
+            and (y * y - (x * x * x - 3 * x + P384_B)) % P384_P == 0)
+
+
 def key_type(word, b64):
     """The KEY_TYPES name of a public key (`word`, its type as the line names it, and its base64), or None if it isn't
     exactly one of those: that type inside too, every field its right length, nothing after them, the base64 written
@@ -263,10 +276,10 @@ def key_type(word, b64):
         n = int.from_bytes(key, "big")
         ok = (fields[1:-1] == [b"\x01\x00\x01"] and RSA_BITS[0] <= n.bit_length() <= RSA_BITS[1] and n % 2
               and len(key) == n.bit_length() // 8 + 1)
-    elif name == "ecdsa-p384":   # the curve, then an uncompressed point
-        ok = fields[1:-1] == [b"nistp384"] and len(key) == 97 and key[0] == 4
+    elif name == "ecdsa-p384":   # the curve, then the point
+        ok = fields[1:-1] == [b"nistp384"] and p384_point(key)
     elif name == "mldsa87-p384":   # one field: the ML-DSA-87 key, then the P-384 point with its own length
-        ok = len(fields) == 2 and len(key) == 2592 + 4 + 97 and key[2592:2597] == b"\0\0\0\x61\x04"
+        ok = len(fields) == 2 and key[2592:2596] == b"\0\0\0\x61" and p384_point(key[2596:])
     else:   # one field; ML-DSA-44's is that key and the Ed25519 one
         ok = len(fields) == 2 and len(key) == {"ed25519": 32, "mldsa44-ed25519": 1312 + 32}[name]
     return name if ok else None
@@ -578,8 +591,6 @@ def sign(r, rest):
     if kind != "ed25519" and not set(KEY_TYPES[kind].logs_in) & algorithms(effective(ip), "pubkeyacceptedalgorithms"):
         r.refuse(f"this node's sshd doesn't accept a certificate for a {kind} key (PubkeyAcceptedAlgorithms): use "
                  "another type; the code isn't spent")
-    if kind != "ed25519" and not readable(word, key):
-        r.refuse(f"this node's ssh-keygen can't read that {word} key, so it couldn't sign it; the code isn't spent")
     r.check_code(code, "root certificate")
     serial = int(time.time())
     kid = f"{cfg.key_id_prefix}:{r.who}:{serial}"
@@ -604,15 +615,6 @@ def sign(r, rest):
     r.post("\U0001F513", f"root certificate issued, valid until {until}, from {ip} only (serial {serial}); "
                          "each login with it is announced")
     sys.stdout.write(cert)
-
-
-def readable(word, key):
-    """Whether this node's ssh-keygen reads the public key: what key_type leaves to it, such as a point that isn't on
-    the curve, which would otherwise fail only at signing, with the code spent."""
-    with tempfile.TemporaryDirectory(prefix="pvebreakglass-sign-", ignore_cleanup_errors=True) as d:
-        with open(f"{d}/k.pub", "w") as f:
-            f.write(f"{word} {key}\n")
-        return _run(["ssh-keygen", "-lf", f"{d}/k.pub"]).returncode == 0
 
 
 def masked(word):
