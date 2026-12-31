@@ -1280,6 +1280,9 @@ def install(cfg, opts):
             f.write(unit_text())
         _run(["systemctl", "daemon-reload"])
     _run(["systemctl", "enable", "-q", UNIT])
+    # systemd refuses a sixth start within 10 s and leaves the watcher stopped: clear its count of them. A unit it
+    # hasn't loaded yet has none, and then this fails, harmlessly
+    _run(["systemctl", "reset-failed", UNIT])
     if _run(["systemctl", "restart", UNIT]).returncode != 0:   # it may run a new pvebreakglass now
         raise SetupError(f"{done}, but {UNIT} didn't start (systemctl status {UNIT})")
     signs = signing_ca(cfg)
