@@ -84,4 +84,5 @@ before the release is made.
 Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s format, one key per line:
 `pvebreakglass-release namespaces="git" <public key>`), merged before the first tag it signs, with the key's base64
 in `tools/site-data-allow` (merged first: the site-data scan reports SSH key material and reads `main`'s allowlist).
+A test takes an Ed25519 key there, or an RSA key of at least 3072 bits, and nothing else.
 Consumers that check the signature keep their own copy of the key, so tell them too.
