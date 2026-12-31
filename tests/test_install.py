@@ -130,8 +130,10 @@ class InstallTest(unittest.TestCase):
             with self.subTest(end=end):
                 self.sys.journal_end = end
                 self.sys.positions.clear()
-                pbg.install(self.cfg, ["--create-ca"])
+                with mock.patch.object(pbg.Run, "log") as log:
+                    pbg.install(self.cfg, ["--create-ca"])
                 self.assertEqual(self.sys.positions[-1], ("restart", None))
+                self.assertRegex(log.call_args.args[1], "^no position ")   # the only sign of it on a real node
 
     def test_key_only_off_removes_the_drop_in(self):
         pbg.install(self.cfg, ["--create-ca"])
@@ -146,6 +148,7 @@ class InstallTest(unittest.TestCase):
         for p in self.files:
             self.assertEqual(self.read(p), before.get(p), p)
         self.assertEqual(self.sys.calls[-1], ["systemctl", "reload", "ssh"])
+        self.assertEqual(self.read(self.cfg.watch_cursor), "s=1;i=5\n")   # kept: sshd may have trusted the CA a moment
 
     def test_sshd_t_failure_restores_previous_files(self):
         conf = f"{self.cfg.sshd_dir}/sshd_config.d/pvebreakglass-ca.conf"

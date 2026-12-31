@@ -695,9 +695,11 @@ certificate carries no forced command and would otherwise be refused.
 ([Key types](#key-types)) before it changes anything. sshd's files are rewritten only if one differs. `install` then
 runs `sshd -t`, reads sshd's effective settings for root (`sshd -T`) from loopback, one address in each `CLIENT_NETS`
 network and each of the node's IPv4 addresses (so `Match Address` blocks for those count), reloads sshd and checks it
-still answers. On any failure it puts the previous files back and reloads again. A reload keeps existing sessions,
-and root's `authorized_keys` is never touched, so normal key logins keep working whatever happens. Running `install`
-again is safe; it changes only what differs.
+still answers. On any failure it puts the previous files back and reloads again. The login watcher's place in the
+journal, which a first `install` saves before any of this, stays even then: a login made while sshd trusted the CA for
+a moment is announced once the watcher runs. A reload keeps existing sessions, and root's `authorized_keys` is never
+touched, so normal key logins keep working whatever happens. Running `install` again is safe; it changes only what
+differs.
 
 ## Removing it
 
@@ -1070,7 +1072,7 @@ first.
   - **A node that can't save its state refuses every code**, right or wrong, with the same message.
   - **The login watcher picks up where it stopped**, so a login during a restart or reboot is announced late, with
     its time. The first start after this upgrade has no saved position: a login made during that one restart is still
-    missed, unless you upgrade straight to 0.7.0 or later. After going back to 0.4.0, delete
+    missed, unless you upgrade straight to the release after 0.6.0 or a later one. After going back to 0.4.0, delete
     `/var/lib/pvebreakglass/watch-cursor` on each node, or a later upgrade announces every login since.
   - **A right code clears the wrong codes on every node**, not only on the one that took it.
   - **`bg.sh sign` without a code asks for it**, or reads it from stdin, which keeps it out of the client's process
