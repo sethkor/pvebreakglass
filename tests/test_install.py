@@ -402,7 +402,7 @@ class RotateTest(unittest.TestCase):
             pbg.install(self.cfg, ["--create-ca"])
         self.assertFalse(pathlib.Path(self.cfg.ca).exists())
         for f, text in ((None, ""), (self.cfg.new_ca + ".pub", KEYS["rsa"] + " pvebreakglass-ca\n"),
-                        (self.cfg.signs_with, "new\n")):   # status says so: without its .pub, with it, and chosen to sign
+                        (self.cfg.signs_with, "new\n")):   # status says so: without its .pub, with it, and chosen
             if f:
                 pathlib.Path(f).write_text(text)
             said = []
