@@ -805,8 +805,11 @@ class SignTest(unittest.TestCase):
         for kind, t in pbg.KEY_TYPES.items():
             p = subprocess.run(["ssh-keygen", "-q", *t.make, "-N", "", "-C", "x", "-f", str(d / kind)],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-            if p.returncode == 0:
-                have[kind] = " ".join((d / f"{kind}.pub").read_text().split()[:2])
+            pub = (d / f"{kind}.pub").read_text().split()[:2] if p.returncode == 0 else [""]
+            if pub[0].endswith("@openssh.com"):   # an experimental form some releases before 10.6 make
+                self.assertIsNone(pbg.key_type(*pub))
+            elif p.returncode == 0:
+                have[kind] = " ".join(pub)
                 self.assertEqual(pbg.key_type(*have[kind].split()), kind)
         self.assertLessEqual({"rsa", "ecdsa-p384", "ed25519"}, set(have))
         accepts = {"pubkeyacceptedalgorithms " + ",".join(a for t in pbg.KEY_TYPES.values() for a in t.logs_in)}

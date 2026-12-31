@@ -187,9 +187,9 @@ case $cmd in
     fi
     need_nodes
     case ${BG_KEY_TYPE:-ed25519} in
-      rsa) make=(-t rsa -b 4096);;
-      ecdsa-p384) make=(-t ecdsa -b 384);;
-      ed25519|mldsa44-ed25519|mldsa87-p384) make=(-t "${BG_KEY_TYPE:-ed25519}");;
+      rsa) make=(-t rsa -b 4096) word=ssh-rsa;;
+      ecdsa-p384) make=(-t ecdsa -b 384) word=ecdsa-sha2-nistp384;;
+      ed25519|mldsa44-ed25519|mldsa87-p384) make=(-t "${BG_KEY_TYPE:-ed25519}") word=ssh-${BG_KEY_TYPE:-ed25519};;
       *) die "BG_KEY_TYPE '$BG_KEY_TYPE': ed25519, rsa, ecdsa-p384, mldsa44-ed25519 or mldsa87-p384";;
     esac
     [[ ${BG_SIGN_VIA:-} != -* ]] || die "BG_SIGN_VIA '$BG_SIGN_VIA' isn't a host"
@@ -210,11 +210,13 @@ case $cmd in
     fi
     ssh-keygen -q "${make[@]}" -N '' -C break-glass -f "$dir/k" \
       || die "ssh-keygen can't make a ${BG_KEY_TYPE:-ed25519} key here; no code was sent"
+    read -r ktype kb64 _ < "$dir/k.pub"
+    # OpenSSH before 10.6 may make an experimental mldsa44-ed25519, ssh-mldsa44-ed25519@openssh.com: nodes refuse it
+    [[ $ktype == "$word" ]] || die "ssh-keygen can't make a $word key here (it made $ktype); no code was sent"
     if [[ -z $code ]]; then   # a terminal: asked for only now, so it's as fresh as it can be
       read -rs -p "6-digit code: " code; echo >&2
       [[ $code =~ ^[0-9]{6}$ ]] || die "the code is 6 digits; nothing was sent"
     fi
-    read -r ktype kb64 _ < "$dir/k.pub"
     if [[ -n ${BG_SIGN_VIA:-} ]]; then
       sign_ssh "$BG_SIGN_VIA" sign "$code" "$ktype" "$kb64" > "$dir/k-cert.pub"
     else
