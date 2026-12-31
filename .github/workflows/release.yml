@@ -168,7 +168,7 @@ jobs:
             printf 'Pin both the version and the sha256 (README.md, "Install").\n\n'
             printf "The tag is signed with the maintainer's SSH key. Check it (git verify-tag) against a copy\n"
             printf 'of the key you keep yourself, not one fetched from this repository at the same time.\n'
-            printf 'Releases up to 0.7.0 are signed with the Ed25519 key, those from 0.8.0 with the RSA-4096 key:\n\n'
+            printf 'Releases up to 0.7.0 are signed with the Ed25519 key, those after 0.7.0 with the RSA-4096 key:\n\n'
             printf '    Ed25519   SHA256:zdE5XRme7gitRrHpOjN0FIMpEO0sx/I4Afmh9N2mu7A\n'
             printf '    RSA-4096  SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE\n\n'
             printf 'The RSA-4096 public key is below, to compare. Take your own copy from the signed tag v0.7.0, once\n'

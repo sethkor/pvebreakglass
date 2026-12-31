@@ -20,9 +20,9 @@ RSA_MIN = 3072   # bits: the smallest RSA key that may sign a release
 
 
 def key_problem(ktype, b64):
-    """Why a public key may not sign a release, or None: Ed25519 (a security key's too), or RSA of RSA_MIN bits or
-    more. The type inside the key must be the one named."""
-    if ktype not in ("ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ssh-rsa"):
+    """Why a public key may not sign a release, or None if it may: RSA of RSA_MIN bits or more, nothing
+    else. The type inside the key must be the one named."""
+    if ktype != "ssh-rsa":
         return f"type {ktype}"
     blob, parts = base64.b64decode(b64, validate=True), []
     while blob:
@@ -33,13 +33,10 @@ def key_problem(ktype, b64):
         blob = blob[4 + n:]
     if not parts or parts[0] != ktype.encode():
         return f"not a {ktype} key inside"
-    if ktype == "ssh-rsa":   # its name, the exponent, the modulus
-        if len(parts) != 3:
-            return "not an RSA key"
-        bits = int.from_bytes(parts[2], "big").bit_length()
-        if bits < RSA_MIN:
-            return f"RSA of {bits} bits"
-    return None
+    if len(parts) != 3:   # its name, the exponent, the modulus
+        return "not an RSA key"
+    bits = int.from_bytes(parts[2], "big").bit_length()
+    return f"RSA of {bits} bits" if bits < RSA_MIN else None
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
@@ -215,7 +212,7 @@ class AllowedSigners(unittest.TestCase):
         rsa = made("-t", "rsa", "-b", "3072")
         ed25519 = made("-t", "ed25519")
         self.assertIsNone(key_problem(*rsa))
-        self.assertIsNone(key_problem(*ed25519))
+        self.assertEqual(key_problem(*ed25519), "type ssh-ed25519")   # the key up to 0.7.0 was one
         self.assertEqual(key_problem(*made("-t", "rsa", "-b", "2048")), "RSA of 2048 bits")
         self.assertEqual(key_problem(*made("-t", "ecdsa", "-b", "256")), "type ecdsa-sha2-nistp256")
         self.assertEqual(key_problem("ssh-rsa", ed25519[1]), "not a ssh-rsa key inside")   # a name isn't enough

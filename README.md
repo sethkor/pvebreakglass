@@ -118,17 +118,34 @@ git -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false 
 (The three `false` settings make git refuse a PGP or X.509 signature, which it would otherwise check against your own
 keyring instead of that file.)
 
-**The release key changes after 0.7.0.** 0.7.0 is the last release signed with the old key, and it publishes the new
-one, so anyone who already trusts the old key can trust the new one:
+**The release key changed after 0.7.0.** 0.7.0 is the last release signed with the old key, and it publishes the new
+one, so anyone who already trusts the old key can trust the new one. Every later release is signed with the new key only
+(0.7.0's own README and release page say "from 0.8.0", but a 0.7.1 would be too):
 
 | Releases | Key | Fingerprint |
 |---|---|---|
 | Up to 0.7.0 | Ed25519 | `SHA256:zdE5XRme7gitRrHpOjN0FIMpEO0sx/I4Afmh9N2mu7A` |
-| From 0.8.0 | RSA, 4096 bits | `SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE` |
+| After 0.7.0 | RSA, 4096 bits | `SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE` |
 
-Take the new key from 0.7.0's signed tag, not from this page: check that tag against your copy of the old key, as above
-with `v=0.7.0`, then copy the `ssh-rsa` line that `git show v0.7.0:README.md` prints here into your signers file. Take
-the old line out once you no longer check releases up to 0.7.0. The two lines, the old key's first:
+**Releases up to 0.7.0** are still checked with the old key. It signs nothing new, so also check that the tag is the one
+listed here: `git rev-parse refs/tags/v$v` prints its object ID. A tag with another ID isn't the one released, even if
+its signature verifies. Whoever can change this repository can change this list too, so take it from the README in a
+signed tag after 0.7.0, checked with the new key, and keep it with your copy of the keys.
+
+| Tag | Object ID |
+|---|---|
+| `v0.1.0` | `64e328184a26d3fd9236948750dfa291ddc63310` |
+| `v0.1.1` | `ff23405b46210e0af823b44b2848babc0971a66b` |
+| `v0.2.0` | `25a2e07bfefcdba31ed2c0595b3a3b64c5f4ccf3` |
+| `v0.3.0` | `592d4b1932d531c872f1b0120b4a2191aeb84b71` |
+| `v0.4.0` | `4745bf73d5ce9b1fb0608334fdc677154924b446` |
+| `v0.5.0` | `300317ff99e3310052c78b001f6f64f0c0f6a780` |
+| `v0.6.0` | `9bc4e3c720795e0fefc5d4c5f58e7002e5650cba` |
+| `v0.7.0` | `59192da53c8dcc774ffa1e33779cb80f8f27b8d1` |
+
+**To get the new key**, take it from 0.7.0's signed tag, not from this page: check that tag against your copy of the old
+key, as above with `v=0.7.0`, then copy the `ssh-rsa` line that `git show v0.7.0:README.md` prints here into your
+signers file. Take the old line out once you no longer check releases up to 0.7.0. The two lines, the old key's first:
 
 ```text
 pvebreakglass-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEZ+BNY/+JQNz4PGmbeZTzIo0xAiqzFr8cOtK3j6mN6e
@@ -1056,12 +1073,12 @@ shows the new version. Keep the nodes on the same release. Anything else a relea
 first.
 
 - **0.7.0:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)), a CA
-  rotation [with an overlap](#with-an-overlap), and the key that will sign releases from 0.8.0.
+  rotation [with an overlap](#with-an-overlap), and the key that signs releases after 0.7.0.
   Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519
   keys. The upgrade from 0.5.0 was tested on one Proxmox VE node. The new key types and the CA rotation haven't been,
   and no cluster has changed its CA with the new steps ([Tested with](#tested-with)). What's different:
   - **If you check release tags, add the new release key** to your signers file once you've checked this release's tag:
-    releases from 0.8.0 are signed with it, not with the key that signs this one ([Install](#install)).
+    releases after 0.7.0 are signed with it, not with the key that signs this one ([Install](#install)).
   - **A new CA is RSA of 4096 bits**, not Ed25519, unless `--ca-type` says otherwise. An older release's `install`
     refuses a CA that isn't Ed25519, so going back to one after rotating means rotating again.
   - **Upgrade every node (and change a relay that only passes on `ssh-ed25519`) and the client's `bg.sh` before setting
