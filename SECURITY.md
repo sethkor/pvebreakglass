@@ -12,7 +12,8 @@ Include what you can: the version, the Proxmox VE and OpenSSH versions, the step
 gains (for example: a certificate without a valid code, a code accepted twice on one node, a lockout that doesn't
 hold, a certificate usable from another address or with forwarding, a certificate for a key of a type or size the
 README's [Key types](README.md#key-types) doesn't list, a `by=` trusted from a key without `--relay`, a login with a
-certificate that isn't announced, or anything that reads the CA key or the authenticator secret without root). Leave out real addresses, keys and tokens; a documentation address (`192.0.2.x`) is fine.
+certificate that isn't announced, or anything that reads the CA key or the authenticator secret without root).
+Leave out real addresses, keys and tokens; a documentation address (`192.0.2.x`) is fine.
 
 ## What to expect
 
@@ -27,8 +28,9 @@ In scope: `bin/pvebreakglass`, `client/bg.sh`, the examples and the documented s
 vulnerability.
 
 Known and documented, so not a new report: the per-node lock and the per-node state without quorum, no revocation
-short of rotating the CA, a CA with no expiry whose type (RSA, P-384 or Ed25519) isn't post-quantum,
-announcements that can fail open, and that root on any node can read the CA and the secret ([Limits](README.md#limits)).
+short of rotating the CA, a CA with no expiry whose type (RSA, P-384 or Ed25519) isn't post-quantum, an
+old CA that stays trusted until a rotation with an overlap drops it, announcements that can fail open, and that root on
+any node can read the CA and the secret ([Limits](README.md#limits)).
 
 Out of scope: Proxmox VE, OpenSSH and Debian themselves (report those upstream), and anyone who already has root on
 a node.

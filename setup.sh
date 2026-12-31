@@ -218,7 +218,9 @@ for i in "${!nodes[@]}"; do
   while read -r w; do   # two while the CA is being rotated
     [[ -z $w || " $takes " == *" $w "* ]] || bad=$w
   done <<< "$want"
-  if [[ -n $bad ]]; then
+  if [[ $bad == "not one it takes" ]]; then
+    echo "$n: the cluster's CA public key isn't of a type pvebreakglass $version takes (README, Key types)"; fail=1; continue
+  elif [[ -n $bad ]]; then
     echo "$n: its sshd doesn't take a CA of type $bad (it takes: ${takes:-?})"; fail=1; continue
   fi
   echo "$n: config accepted"

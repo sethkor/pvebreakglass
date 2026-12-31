@@ -208,12 +208,12 @@ case $cmd in
       done
       [[ -n $signer ]] || die "no node answered a ping with the signing key; the code isn't spent$why"
     fi
+    ssh-keygen -q "${make[@]}" -N '' -C break-glass -f "$dir/k" \
+      || die "ssh-keygen can't make a ${BG_KEY_TYPE:-ed25519} key here; no code was sent"
     if [[ -z $code ]]; then   # a terminal: asked for only now, so it's as fresh as it can be
       read -rs -p "6-digit code: " code; echo >&2
       [[ $code =~ ^[0-9]{6}$ ]] || die "the code is 6 digits; nothing was sent"
     fi
-    ssh-keygen -q "${make[@]}" -N '' -C break-glass -f "$dir/k" \
-      || die "ssh-keygen can't make a ${BG_KEY_TYPE:-ed25519} key here; the code isn't sent"
     read -r ktype kb64 _ < "$dir/k.pub"
     if [[ -n ${BG_SIGN_VIA:-} ]]; then
       sign_ssh "$BG_SIGN_VIA" sign "$code" "$ktype" "$kb64" > "$dir/k-cert.pub"
