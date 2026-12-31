@@ -886,8 +886,8 @@ def _read(path):
 
 
 def fingerprint(ca):
-    """A CA's fingerprint, or "?"."""
-    fp = _run(["ssh-keygen", "-lf", ca + ".pub"]).stdout.split()
+    """A CA's fingerprint, or "?". From the key itself without a .pub, as after a --drop-ca that was cut off."""
+    fp = _run(["ssh-keygen", "-lf", ca + ".pub" if (_read(ca + ".pub") or "").strip() else ca]).stdout.split()
     return fp[1] if len(fp) > 1 else "?"
 
 

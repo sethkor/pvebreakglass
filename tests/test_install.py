@@ -56,7 +56,7 @@ class FakeSystem:
         elif cmd[:2] == ["ssh-keygen", "-y"]:
             out = KEYS[pathlib.Path(cmd[-1]).read_text().split()[1]] + "\n"
         elif cmd[:2] == ["ssh-keygen", "-lf"]:
-            out = "256 SHA256:fingerprint pvebreakglass-ca (ED25519)\n"
+            out = "256 SHA256:fingerprint pvebreakglass-ca (ED25519)\n" if os.path.exists(cmd[2]) else ""
         return mock.Mock(returncode=rc, stdout=out, stderr="")
 
 
@@ -504,6 +504,16 @@ class RotateTest(unittest.TestCase):
         self.assertEqual(said(), ["Second CA type: ed25519", "CA type: rsa", "sshd trust: this CA and the second"])
         pathlib.Path(self.trust).write_text(KEYS["ed25519"] + " pvebreakglass-ca\n")
         self.assertEqual(said()[-1], "sshd trust: a DIFFERENT key (run install)")
+
+    def test_status_names_a_ca_without_its_pub(self):
+        """As a --drop-ca cut off at its first step leaves it: plain install doesn't make ca.pub again then."""
+        pbg.install(self.cfg, ["--new-ca"])
+        os.unlink(self.cfg.ca + ".pub")
+        out = []
+        with mock.patch("builtins.print", side_effect=lambda *a, **kw: out.append(a[0])):
+            pbg.status(self.cfg)
+        self.assertIn("CA: SHA256:fingerprint", out)
+        self.assertIn("sshd trust: this CA and the second", out)
 
     def test_fingerprints_of_both(self):
         out = "256 SHA256:one pvebreakglass-ca (ED25519)\n4096 SHA256:two pvebreakglass-ca (RSA)\n"
