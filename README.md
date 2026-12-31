@@ -1091,7 +1091,7 @@ first.
   - **A node that can't save its state refuses every code**, right or wrong, with the same message.
   - **The login watcher picks up where it stopped**, so a login during a restart or reboot is announced late, with
     its time. The first start after this upgrade has no saved position: a login made during that one restart is still
-    missed, unless you upgrade straight to the release after 0.6.0 or a later one. After going back to 0.4.0, delete
+    missed, unless you upgrade straight to 0.7.0 or later. After going back to 0.4.0, delete
     `/var/lib/pvebreakglass/watch-cursor` on each node, or a later upgrade announces every login since.
   - **A right code clears the wrong codes on every node**, not only on the one that took it.
   - **`bg.sh sign` without a code asks for it**, or reads it from stdin, which keeps it out of the client's process
@@ -1133,8 +1133,9 @@ real throwaway key of the same type and logs in to that machine's sshd as root w
 Neither type has been tested on a Proxmox VE node. `mldsa44-ed25519` was also tried by hand with OpenSSH 10.6p1's
 `ssh-keygen` and sshd, where a CA of that type has to be allowed in `CASignatureAlgorithms`.
 
-**What 0.7.0 adds hasn't been run on a Proxmox VE node:** the new key types, the two-CA `install` options and the
-check of what sshd accepts. No cluster has changed its CA with the steps in [With an overlap](#with-an-overlap).
+**What 0.7.0 adds hasn't been run on a Proxmox VE node:** the new key types, the two-CA `install` options, the check of
+what sshd accepts and the journal position a first `install` saves. No cluster has changed its CA with the steps in
+[With an overlap](#with-an-overlap).
 
 If you run it on another setup, an issue saying whether it worked helps others.
 
