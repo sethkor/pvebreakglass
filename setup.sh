@@ -213,6 +213,9 @@ for i in "${!nodes[@]}"; do
   fi
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
   takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
+  if (( create )) && grep -q '^Second CA: ' <<< "$out"; then   # install would refuse, but only after step 2's changes
+    echo "$n: a second CA is there, from a rotation that wasn't finished (README, Rotate the CA)"; fail=1; continue
+  fi
   if (( create )); then want=${ca_type:-rsa}; else want=$(sed -nE 's/^(Second )?CA type: //p' <<< "$out"); fi
   bad=""
   while read -r w; do   # two while the CA is being rotated

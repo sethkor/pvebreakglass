@@ -350,6 +350,13 @@ class Setup(unittest.TestCase):
         r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_SECOND="rsa")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_a_second_ca_left_over_without_a_first(self):
+        (self.tmp / "state" / "ca").unlink()
+        r = self.run_setup("--config", str(self.config), "--create-ca", "n1", "n2", FAKE_SECOND="rsa")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n1: a second CA is there", r.stdout)
+        self.assertEqual(self.changes(), [])
+
     def test_identity_for_a_cluster_already_set_up(self):
         k = self.tmp / "k"
         k.write_text("key\n")
