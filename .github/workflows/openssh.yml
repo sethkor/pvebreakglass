@@ -1,0 +1,68 @@
+# The two ML-DSA key types with a real OpenSSH, since the runners' own is too old to have them: builds OpenSSH portable
+# from its official release and runs tests/real_openssh.py, which sets up pvebreakglass on the runner itself, has it
+# sign with a real CA of each type and logs in with the certificate. The runner is thrown away afterwards, so the build
+# replaces its own OpenSSH.
+# Apart from ci.yml, whose checks release.yml runs again: a download that fails here mustn't stop a release. GitHub's
+# runners only (it changes the machine it runs on). Not a required check.
+name: OpenSSH
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openssh-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ml-dsa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # To move to another release, change these two. The hash is the one in its release notes
+      # (https://www.openssh.org/txt/release-10.7, where it's base64), as hex. 10.7p1 is the same file as 10.7p2
+      # under another name, and calls itself 10.7p2
+      OPENSSH: 10.7p2
+      SHA256: 16f91007ae0b9730bafaa2d5f2ecf085e03e815d2c4283c325b4bfbb20d12460
+      # The PGP key OpenSSH signs its releases with, as https://www.openssh.org/portable.html gives its fingerprint
+      RELEASE_KEY: 7168B983815A5EEF59A4ADFD2A3F414E736060BA
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download OpenSSH, check its hash and its signature
+        run: |
+          cd "$RUNNER_TEMP"
+          from=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH
+          for f in "portable/openssh-$OPENSSH.tar.gz" "portable/openssh-$OPENSSH.tar.gz.asc" RELEASE_KEY.asc; do
+            curl -fsS --retry 5 --retry-all-errors --max-time 120 -O "$from/$f"
+          done
+          echo "$SHA256  openssh-$OPENSSH.tar.gz" | sha256sum --check --strict
+          mkdir -m 700 gnupg openssh
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          gpg --batch --quiet --import RELEASE_KEY.asc
+          # That file has older keys too: only the pinned one will do (the last word of VALIDSIG is the primary key)
+          gpg --batch --status-fd 1 --verify "openssh-$OPENSSH.tar.gz.asc" "openssh-$OPENSSH.tar.gz" > signature
+          grep -E "^\[GNUPG:\] VALIDSIG .* $RELEASE_KEY\$" signature
+          tar -xzf "openssh-$OPENSSH.tar.gz" -C openssh --strip-components=1
+      - name: Build it
+        run: |
+          cd "$RUNNER_TEMP/openssh"
+          ./configure --quiet --prefix=/usr --sysconfdir=/etc/ssh --libexecdir=/usr/lib/openssh
+          make -s -j"$(nproc)"
+      - name: Install it over the runner's own
+        run: |
+          id sshd || sudo useradd --system --no-create-home --shell /usr/sbin/nologin sshd
+          sudo make -s -C "$RUNNER_TEMP/openssh" install-nokeys
+          for p in /usr/bin/ssh /usr/sbin/sshd; do
+            v=$("$p" -V 2>&1)
+            echo "$p: $v"
+            [[ $v == "OpenSSH_$OPENSSH,"* ]] || { echo "::error::$p isn't $OPENSSH"; exit 1; }
+          done
+      - name: Sign and log in with real keys
+        run: sudo /usr/bin/python3 tests/real_openssh.py --change-this-machine

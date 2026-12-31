@@ -202,7 +202,7 @@ class InstallTest(unittest.TestCase):
                 self.assertFalse(any(c[:2] == ["ssh-keygen", "-q"] for c in self.sys.calls))
 
     def test_a_new_ca_whose_key_isnt_laid_out_as_expected(self):
-        """What a real mldsa87-p384 key would meet if it isn't what 10.7's source says: refused, and nothing left."""
+        """What a real mldsa87-p384 key would meet if a release changed its layout: refused, and nothing left."""
         self.sys.signs = SIGNS_10_7
         with mock.patch.dict(KEYS, {"mldsa87-p384": line("ssh-mldsa87-p384", b"\x01" * 2592 + POINT)}), \
                 self.assertRaisesRegex(pbg.SetupError, "isn't a public key of a type it takes"):

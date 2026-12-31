@@ -30,7 +30,9 @@ When they do open:
 - **CI must pass:** shellcheck, Python compile, ruff and the tests (`python -m unittest discover -s tests`) on
   Python 3.11 and 3.13, the client's and `setup.sh`'s tests on macOS with its bash 3.2, the site-data scan, and
   zizmor on the workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also analyses the Python, in the public
-  repository; it isn't a required check.
+  repository; it isn't a required check. Nor is `.github/workflows/openssh.yml`, which builds OpenSSH 10.7 on a
+  throwaway runner and has pvebreakglass sign and log in with real ML-DSA keys (`tests/real_openssh.py`: never run that
+  on a machine you want to keep).
 
 ## Before you push (maintainers)
 

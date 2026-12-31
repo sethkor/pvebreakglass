@@ -79,9 +79,9 @@ class KeyType:
 
 # By the names --ca-type (and the client's BG_KEY_TYPE) take. The two ML-DSA ones are hybrids with a classical key:
 # mldsa44-ed25519 is in OpenSSH 10.6 (as a CA by default from 10.6p2) and mldsa87-p384 in 10.7; their certificate names
-# have no -v01@openssh.com. mldsa87-p384 is untested against a real key until OpenSSH 10.7 is available: its names and
-# key_type's layout are from 10.7's source. A real key that differs is refused before a code is spent, and by install
-# before sshd or an existing CA is touched (ensure_ca removes the CA it just made)
+# have no -v01@openssh.com. tests/real_openssh.py checks both, and key_type's layout, with 10.7's real keys. A key that
+# differs is refused before a code is spent, and by install before sshd or an existing CA is touched (ensure_ca removes
+# the CA it just made)
 KEY_TYPES = {
     "rsa": KeyType("ssh-rsa", ("-t", "rsa", "-b", "4096"), "rsa-sha2-512",
                    ("rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com")),

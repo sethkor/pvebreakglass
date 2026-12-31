@@ -579,15 +579,15 @@ accepts. For the other two, pvebreakglass takes these types and no others. The n
 | `ecdsa-p384` | ECDSA on P-384 | `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp384-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
 | `ed25519` | Ed25519 | `ssh-ed25519`, `ssh-ed25519-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
 | `mldsa44-ed25519` | ML-DSA-44 and Ed25519 together | `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert` | 10.6; as a CA 10.6p2 |
-| `mldsa87-p384` | ML-DSA-87 and ECDSA P-384 together | `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert` | 10.7. **Untested against a real key** until a machine with 10.7 is available |
+| `mldsa87-p384` | ML-DSA-87 and ECDSA P-384 together | `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert` | 10.7 |
 
 Proxmox VE 9 is built on Debian 13, whose OpenSSH is 10.0: it takes the first three. Some OpenSSH releases before 10.6
 make an experimental form of `mldsa44-ed25519`, named `ssh-mldsa44-ed25519@openssh.com`. It isn't the same type:
 `install`, `sign` and `bg.sh` refuse it.
 
-What pvebreakglass knows of `mldsa87-p384` (its names, and the layout it checks a key against) comes from OpenSSH 10.7's
-source. If a real key differs, it's refused safely: `install` removes the CA it just made and changes nothing else, and
-`sign` refuses before the code is spent.
+pvebreakglass checks a key's layout itself, and CI checks that against real ML-DSA keys from OpenSSH 10.7 ([Tested
+with](#tested-with)). If a later release changed the layout, its keys would be refused safely: `install` removes the CA
+it just made and changes nothing else, and `sign` refuses before the code is spent.
 
 **Which to choose.** NIST's [Cryptographic Transitions page](https://csrc.nist.gov/projects/crypto-transitions), read on
 31 December 2026, says:
@@ -1102,10 +1102,15 @@ first.
 ## Tested with
 
 Proxmox VE 9. Version 8 meets the requirements above but hasn't been tested. The tests run on Python 3.11 and 3.13
-(Debian 12's and 13's). They sign with real RSA, P-384 and Ed25519 keys. `mldsa44-ed25519`, as the CA and as the
-throwaway key, was tried by hand with OpenSSH 10.6p1's `ssh-keygen` and sshd, where a CA of that type has to be allowed
-in `CASignatureAlgorithms`. `mldsa87-p384` hasn't been run at all: its names and layout come from OpenSSH 10.7's
-source. If you run it on another setup, an issue saying whether it worked helps others.
+(Debian 12's and 13's). They sign with real RSA, P-384 and Ed25519 keys.
+
+`mldsa87-p384` and `mldsa44-ed25519` are tested in CI with OpenSSH 10.7p2, built from its source on an Ubuntu 24.04
+machine (`.github/workflows/openssh.yml`). For each type, `install` makes a real CA, `bg.sh` gets a certificate for a
+real throwaway key of the same type and logs in to that machine's sshd as root with it, and the login is announced.
+Neither type has been tested on a Proxmox VE node. `mldsa44-ed25519` was also tried by hand with OpenSSH 10.6p1's
+`ssh-keygen` and sshd, where a CA of that type has to be allowed in `CASignatureAlgorithms`.
+
+If you run it on another setup, an issue saying whether it worked helps others.
 
 ## Related projects
 
