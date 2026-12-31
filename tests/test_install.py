@@ -366,6 +366,26 @@ class RotateTest(unittest.TestCase):
                 self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
                 self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS[kept] + " pvebreakglass-ca\n")
 
+    def test_an_install_elsewhere_while_a_drop_replaces_the_ca(self):
+        """It reads the old CA's key with ca.pub gone, and the drop finishes before it goes on: ca.pub stays the new
+        CA's, beside the new CA's key."""
+        for opts in (["--new-ca"], ["--sign-with", "new"]):
+            pbg.install(self.cfg, opts)
+        os.unlink(self.cfg.ca + ".pub")   # drop_ca's first step, on the other node
+        real = pbg.public_key
+
+        def then_the_drop_finishes(ca):
+            pub = real(ca)
+            pbg.drop_ca(self.cfg, KEYS["rsa"])
+            return pub
+        with mock.patch.object(pbg, "public_key", then_the_drop_finishes):
+            self.assertEqual(pbg.ensure_ca(self.cfg, self.cfg.ca, False), KEYS["ed25519"])
+        self.assertEqual(self.read(self.cfg.ca), "PRIVATE rsa\n")
+        self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS["rsa"] + " pvebreakglass-ca\n")
+        self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+        pbg.install(self.cfg, [])   # run again there, it trusts the CA that signs
+        self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+
     def test_choosing_the_new_ca_says_the_other_nodes_werent_asked(self):
         pbg.install(self.cfg, ["--new-ca"])
         for word, says in (("new", True), ("old", False)):

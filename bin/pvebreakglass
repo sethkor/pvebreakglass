@@ -907,8 +907,8 @@ def status(cfg):
         if name == "Second CA" and not has_ca(cfg.ca):
             note = f", left over with no first one: move {ca} away before --create-ca"
         print(f"{name}: {fingerprint(ca)}{note}")
-        pub = (_read(ca + ".pub") or "").split()[:2]
-        if pub:   # else install makes it again from the key
+        pub = public_key(ca)
+        if pub:
             want += [pub] if pub not in want else []
             print(f"{name} type: {(key_type(*pub) if len(pub) == 2 else None) or 'not one it takes'}")
     copy = (_read(f"{cfg.sshd_dir}/pvebreakglass-ca.pub") or "").splitlines()
@@ -973,9 +973,10 @@ def ensure_ca(cfg, ca, create, kind=None):
         if _run(["ssh-keygen", "-q", *make, "-N", "", "-C", CA_COMMENT, "-f", ca]).returncode != 0:
             raise SetupError("ssh-keygen couldn't make the CA")
         print(f"new SSH CA created in {ca}")
-    pub, missing = " ".join((_read(ca + ".pub") or "").split()[:2]), False
-    if not pub:
-        pub, missing = " ".join(_run(["ssh-keygen", "-y", "-f", ca]).stdout.split()[:2]), True
+    # ca.pub isn't made again during a rotation: --drop-ca on another node may be putting the new CA in place just now,
+    # and the old CA's would land beside its key. Asked before the key is read; drop_ca leaves ca.pub right at its end
+    keep_off = ca == cfg.ca and rotating(cfg)
+    pub = " ".join(public_key(ca))
     found = ca_kind(pub)
     if not found and made:   # never leave a CA that can't be used: the next install would find it, and refuse
         unlink(ca, ca + ".pub")
@@ -987,9 +988,19 @@ def ensure_ca(cfg, ca, create, kind=None):
                          "replaces it)")
     if not made:
         check_ca_type(cfg, found)
-    if missing:
+    if not keep_off and not (_read(ca + ".pub") or "").strip():
         write_private(ca + ".pub", f"{pub} {CA_COMMENT}\n")
     return pub
+
+
+def public_key(ca):
+    """The words of the public key of the CA in the file `ca`: from its .pub, or from the key itself without one."""
+    return ((_read(ca + ".pub") or "").split() or _run(["ssh-keygen", "-y", "-f", ca]).stdout.split())[:2]
+
+
+def rotating(cfg):
+    """Whether a rotation is under way: drop_ca removes these two last."""
+    return has_ca(cfg.new_ca) or os.path.lexists(cfg.signs_with)
 
 
 def has_ca(ca):
@@ -1009,12 +1020,13 @@ def unlink(*paths):
 def drop_ca(cfg, pub):
     """Ends a rotation, once sshd here trusts only the CA that signs, whose public key is `pub`: keeps that one, as
     `ca`. Stopped at any step, `sign` still uses that CA, and `ca` never has the other's ca.pub beside it (none for a
-    moment: ensure_ca makes it again from the key), so running it again finishes, and any other option is safe.
+    moment: ensure_ca then goes by the key), so running it again finishes, and any other option is safe.
     It goes by `pub`, not by which one signs now: another node's --sign-with may have changed that since, and the CA
     this sshd trusts mustn't be the one deleted."""
     if has_ca(cfg.new_ca) and (_read(cfg.new_ca + ".pub") or "").split()[:2] == pub.split():
         unlink(cfg.ca + ".pub")
         os.replace(cfg.new_ca, cfg.ca)   # from here `ca` is the new one, and ca-signs-with means nothing
+    if (_read(cfg.ca + ".pub") or "").split()[:2] != pub.split():   # renamed just now, or in a run that was cut off
         write_private(cfg.ca + ".pub", f"{pub} {CA_COMMENT}\n")
     unlink(cfg.new_ca, cfg.new_ca + ".pub", cfg.signs_with)
 
