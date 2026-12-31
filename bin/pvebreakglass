@@ -1241,7 +1241,8 @@ def save_first_position(cfg):
     CA. The watcher would take the end as it is when it gets there, and never announce a login made before that. A
     failure is only logged: the watcher then does that itself, and install must still get as far as starting it.
     The position stays if install then fails: sshd may have trusted the CA until its files were put back, and a
-    login made then is announced once the watcher runs. If the journal no longer goes back that far by then, the watcher says so."""
+    login made then is announced once the watcher runs. If the journal no longer goes back that far by then, the
+    watcher says so."""
     if os.path.exists(cfg.watch_cursor):
         return
     r = Run(cfg, "install")
