@@ -909,7 +909,8 @@ How the code on main behaves today:
 - **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
 - **Two CAs during an overlap are two keys to root.** Both are trusted on every node, so sshd is only as strong as the
   weaker: moving to a hybrid CA gains nothing until the old one is dropped on every node. Nothing ends an overlap by
-  itself; `pvebreakglass status` shows a second CA for as long as there is one.
+  itself; `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no
+  first one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed).
 - **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
   release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless
   you make those of a newer type. The CA is the one that lasts and that signs for root. The hybrids need OpenSSH 10.6

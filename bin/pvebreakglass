@@ -881,15 +881,18 @@ def status(cfg):
     signs = signing_ca(cfg)
     want = []   # what sshd's copy should hold, in install's order
     for ca in (cfg.ca, cfg.new_ca):
-        pub = (_read(ca + ".pub") or "").split()[:2]
-        if not pub or not os.path.exists(ca):
+        if not has_ca(ca):
             if ca == signs:
                 print("CA: none (pvebreakglass install --create-ca, on one node)")
             continue
-        want += [pub] if pub not in want else []
         name, note = ("CA", "") if ca == signs else ("Second CA", ", trusted too, doesn't sign (a rotation)")
+        if name == "Second CA" and not has_ca(cfg.ca):
+            note = f", left over with no first one: move {ca} away before --create-ca"
         print(f"{name}: {fingerprint(ca)}{note}")
-        print(f"{name} type: {(key_type(*pub) if len(pub) == 2 else None) or 'not one it takes'}")
+        pub = (_read(ca + ".pub") or "").split()[:2]
+        if pub:   # else install makes it again from the key
+            want += [pub] if pub not in want else []
+            print(f"{name} type: {(key_type(*pub) if len(pub) == 2 else None) or 'not one it takes'}")
     copy = (_read(f"{cfg.sshd_dir}/pvebreakglass-ca.pub") or "").splitlines()
     trusted = [s.split()[:2] for s in copy if s.strip()]
     print("sshd trust: " + ("this CA" + (" and the second" if len(want) > 1 else "") if want and trusted == want
@@ -947,9 +950,7 @@ def ensure_ca(cfg, ca, create, kind=None):
         check_ca_type(cfg, kind or CA_TYPE)
         made = True
         os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
-        for f in (ca, ca + ".pub"):
-            if os.path.lexists(f):
-                os.unlink(f)
+        unlink(ca, ca + ".pub")
         make = KEY_TYPES[kind or CA_TYPE].make
         if _run(["ssh-keygen", "-q", *make, "-N", "", "-C", CA_COMMENT, "-f", ca]).returncode != 0:
             raise SetupError("ssh-keygen couldn't make the CA")
@@ -959,9 +960,7 @@ def ensure_ca(cfg, ca, create, kind=None):
         pub, missing = " ".join(_run(["ssh-keygen", "-y", "-f", ca]).stdout.split()[:2]), True
     found = ca_kind(pub)
     if not found and made:   # never leave a CA that can't be used: the next install would find it, and refuse
-        for f in (ca, ca + ".pub"):
-            if os.path.lexists(f):
-                os.unlink(f)
+        unlink(ca, ca + ".pub")
     if not found:
         raise SetupError(f"{ca}.pub isn't a public key of a type it takes ({', '.join(KEY_TYPES)}; RSA of at least "
                          f"{RSA_BITS[0]} bits)")

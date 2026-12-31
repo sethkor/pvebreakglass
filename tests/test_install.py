@@ -401,6 +401,22 @@ class RotateTest(unittest.TestCase):
         with self.assertRaisesRegex(pbg.SetupError, "move it away first"):
             pbg.install(self.cfg, ["--create-ca"])
         self.assertFalse(pathlib.Path(self.cfg.ca).exists())
+        for pub in (None, KEYS["rsa"] + " pvebreakglass-ca\n"):   # status says so, with or without its .pub
+            if pub:
+                pathlib.Path(self.cfg.new_ca + ".pub").write_text(pub)
+            said = []
+            with mock.patch("builtins.print", side_effect=lambda *a, said=said, **kw: said.append(a[0])):
+                pbg.status(self.cfg)
+            self.assertTrue([s for s in said if s.startswith("CA: none")], said)
+            self.assertRegex("\n".join(said), r"\nSecond CA: \S+, left over with no first one")
+
+    def test_a_second_ca_whose_key_isnt_laid_out_as_expected(self):
+        self.sys.signs = SIGNS_10_7
+        with mock.patch.dict(KEYS, {"mldsa87-p384": line("ssh-mldsa87-p384", b"\x01" * 2592 + POINT)}), \
+                self.assertRaisesRegex(pbg.SetupError, "isn't a public key of a type it takes"):
+            pbg.install(self.cfg, ["--new-ca", "--ca-type", "mldsa87-p384"])
+        self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519"], "ed25519"))
 
     def test_a_node_whose_sshd_doesnt_take_the_second(self):
         """Its sshd is left as it was, and the second can't be made the one that signs from there."""
