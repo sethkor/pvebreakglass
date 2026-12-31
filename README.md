@@ -567,7 +567,7 @@ The relay runs `ssh root@<node> "by=<name>@<client address> sign <code> <key typ
 certificate back; on the client, `BG_SIGN_VIA=<relay>` makes `bg.sh` run `ssh <relay> sign <code> <key type> <key>`
 instead of asking a node. The key type is the one in the client's public key: `ecdsa-sha2-nistp384`, unless the client
 sets `BG_KEY_TYPE`, and `ssh-ed25519` from a client older than 0.8.0. A relay that only passes on `ssh-ed25519` needs
-changing before its clients move to 0.8.0; until then they can set `BG_KEY_TYPE=ed25519`.
+changing before its clients move to 0.8.0; or set `BG_KEY_TYPE=ed25519` on a 0.8.0 client until the relay is changed.
 
 The node trusts `by=` as given (the relay saw the client's real address), so a relay key must be pinned to the relay
 with `from=`, and `by=` is refused from any key without `--relay`. The certificate is still tied to the client's
@@ -1081,7 +1081,9 @@ shows the new version. Keep the nodes on the same release. Anything else a relea
 first.
 
 - **0.8.0:** `bg.sh` makes a P-384 throwaway key by default, not an Ed25519 one ([Key types](#key-types) says why).
-  `bin/pvebreakglass` is unchanged apart from the version, so nodes on 0.7.0 need nothing. What to do:
+  `bin/pvebreakglass` is unchanged apart from the version, so nodes on 0.7.0 need nothing. Not yet tried through
+  `bg.sh` on a Proxmox VE node: P-384 client keys worked on one when a script asked for them ([Tested
+  with](#tested-with)). What to do:
   - **Upgrade every node to 0.7.0 or later before the client.** An older node refuses a P-384 key, though without
     spending the code. To upgrade such nodes with the new client, sign with `BG_KEY_TYPE=ed25519`.
   - **Change a relay that only passes on `ssh-ed25519` before the client too** ([A relay](#a-relay-optional)): the key

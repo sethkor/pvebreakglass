@@ -223,7 +223,8 @@ case $cmd in
     else
       sign_ssh "root@$(host "$signer")" sign "$code" "$ktype" "$kb64" > "$dir/k-cert.pub"
     fi
-    cert_valid || { rm -f "$dir/k-cert.pub"; die "no valid certificate came back (wrong or used code? wait for the next one)"; }
+    cert_valid || { rm -f "$dir/k-cert.pub"; die "no valid certificate came back: the signer's reason is above. \
+A wrong or used code: wait for the next one. A refused key type ($word): set BG_KEY_TYPE"; }
     ssh-keygen -L -f "$dir/k-cert.pub" | sed -n '/Valid:/s/^ */bg: certificate /p'
     ;;
   run)
