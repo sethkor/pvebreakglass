@@ -435,7 +435,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.7.0
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.8.0
 ```
 
 ## Using the client
