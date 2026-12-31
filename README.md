@@ -118,6 +118,23 @@ git -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false 
 (The three `false` settings make git refuse a PGP or X.509 signature, which it would otherwise check against your own
 keyring instead of that file.)
 
+**The release key changes after 0.7.0.** 0.7.0 is the last release signed with the old key, and it publishes the new
+one, so anyone who already trusts the old key can trust the new one:
+
+| Releases | Key | Fingerprint |
+|---|---|---|
+| Up to 0.7.0 | Ed25519 | `SHA256:zdE5XRme7gitRrHpOjN0FIMpEO0sx/I4Afmh9N2mu7A` |
+| From 0.8.0 | RSA, 4096 bits | `SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE` |
+
+Take the new key from 0.7.0's signed tag, not from this page: check that tag against your copy of the old key, as above
+with `v=0.7.0`, then copy the `ssh-rsa` line that `git show v0.7.0:README.md` prints here into your signers file. Take
+the old line out once you no longer check releases up to 0.7.0. The two lines, the old key's first:
+
+```text
+pvebreakglass-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEZ+BNY/+JQNz4PGmbeZTzIo0xAiqzFr8cOtK3j6mN6e
+pvebreakglass-release namespaces="git" ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDKNpzzrY6gdaNnZAToQVrjaUiYntlFM0t4NuDke+aVd7xAt3ItNFm008iaH4Qf3B+0LocQMiafXgsMH7nwU5wg84EXFySikDjHihA3at9R/AyLpEUSC3KW+EnNHIC+vXzSjkze8TcbrQ+pUyhUmyW/NT4KfzuKskLIozCcEfz2SGQaa3U0WjOzyhQjWFtsnk7F1HzHU2J5mo3lG1antrtCfdXXma9WdxwvXONp0Pq99XonOmLlqxxBYmDPw3UmsyjYBYE6wNLg0lpY6kVw6KHm8yERuqD1HQXkf6THOtHlYvPo+Xd0D0sKOut2ibrK/L8D55PbsLwUuaJOp9HXb1aMIRBxKNyrD0HCYYKZPcWOd2PHtqPpuzKVpOFVc/5xT6JZWkg2Z8lfirmNTw8MHQp8xELTfqzUq0BqLc5sVwXdj71yBfv6WdKKeHW7AReLisL6MNGlg3aLH1qphf5f7bomTvTaCzeQyqO5T8KpBG/AhgY6hZcWMJ4azKPR1Kqy+e+JDH83R5tAbXBfiL8MYxqyTtk4usCkRQPZLzNqdtyQrg8vgT2by4UG38cHuxiJw4t3WoYtmbavOv/pcSRy94RAYa/X4rH91INvxZGJIt9/aOvdIXBCTB56VOa91e5lIg+L3evJckdKlfCc3w0CatabLGkEkUGbbi68CEUg2kfpTQ==
+```
+
 ## Quick start
 
 You need:
@@ -401,7 +418,7 @@ BG_SIGN_IDENTITY=/Users/alice/.ssh/pvebreakglass
 `~/.ssh/known_hosts`, which `bg.sh` needs, since in batch mode ssh can't ask you to accept one:
 
 ```sh
-ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.6.0
+ssh -o IdentitiesOnly=yes -i ~/.ssh/pvebreakglass root@node1.example.org ping    # node1 ok, pvebreakglass 0.7.0
 ```
 
 ## Using the client
@@ -777,8 +794,7 @@ and both need quorum:
 
 #### With an overlap
 
-Every node needs a release that knows `install --new-ca` ([Upgrading](#upgrading)): an older one trusts and signs with
-the old CA only.
+Every node needs 0.7.0 or later ([Upgrading](#upgrading)): an older release trusts and signs with the old CA only.
 
 1. **Have another way in on each node** until you're done, and try it: its console with root's password, or the web UI's
    Shell.
@@ -938,8 +954,7 @@ How the code on main behaves today:
   (`/run/pvebreakglass`, mode 700), so no other user can open it, and it is never replaced, so every request locks the
   same file. A `sign` or `check-code` waits at most 20 seconds for it, then refuses without using the code: try
   another node (`BG_NODES="node2 node3" bg.sh sign <code>`) and find the holder with `fuser -v
-  /run/pvebreakglass/sign.lock`. Versions before this one used `/run/pvebreakglass-sign.lock`; it's unused now and
-  goes at the next reboot.
+  /run/pvebreakglass/sign.lock`.
 - **A code is briefly on your computer's command line.** `bg.sh` hands it to `ssh` as an argument, so other local users
   can see it in `ps` while that one request runs, and for longer if you gave it to `bg.sh sign` as an argument rather
   than when asked. Using it takes a client key as well, from an address in its `from=`, and it works once.
@@ -1037,14 +1052,18 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
-- **The next release:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)),
-  and a CA rotation [with an overlap](#with-an-overlap).
+- **0.7.0:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)), a CA
+  rotation [with an overlap](#with-an-overlap), and the key that will sign releases from 0.8.0.
   Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519
-  keys. What's different:
+  keys. None of this has run on a Proxmox VE node yet, and no cluster has changed its CA with the new steps ([Tested
+  with](#tested-with)). What's different:
+  - **If you check release tags, add the new release key** to your signers file once you've checked this release's tag:
+    releases from 0.8.0 are signed with it, not with the key that signs this one ([Install](#install)).
   - **A new CA is RSA of 4096 bits**, not Ed25519, unless `--ca-type` says otherwise. An older release's `install`
     refuses a CA that isn't Ed25519, so going back to one after rotating means rotating again.
-  - **Upgrade every node (and change a relay that only passes on `ssh-ed25519`) before setting `BG_KEY_TYPE`**: an
-    older node refuses the key, though without spending the code.
+  - **Upgrade every node (and change a relay that only passes on `ssh-ed25519`) and the client's `bg.sh` before setting
+    `BG_KEY_TYPE`**: an older node refuses the key, though without spending the code. An older `bg.sh` stops at the
+    setting in its config file, and ignores it in the environment.
   - **`install` works with OpenSSH 10.4 and later**, whose `sshd -T` prints setting names in mixed case. Older releases
     fail their check there and put sshd's files back.
   - **`status` has two more lines**, `CA type` and `CA types sshd takes`, and during a rotation the second CA's.
@@ -1109,6 +1128,9 @@ machine (`.github/workflows/openssh.yml`). For each type, `install` makes a real
 real throwaway key of the same type and logs in to that machine's sshd as root with it, and the login is announced.
 Neither type has been tested on a Proxmox VE node. `mldsa44-ed25519` was also tried by hand with OpenSSH 10.6p1's
 `ssh-keygen` and sshd, where a CA of that type has to be allowed in `CASignatureAlgorithms`.
+
+**What 0.7.0 adds hasn't been run on a Proxmox VE node:** the new key types, the two-CA `install` options and the
+check of what sshd accepts. No cluster has changed its CA with the steps in [With an overlap](#with-an-overlap).
 
 If you run it on another setup, an issue saying whether it worked helps others.
 

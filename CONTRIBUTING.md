@@ -58,6 +58,8 @@ rest. A tag push on its own releases nothing.
 
 The release key is `pvebreakglass-release`, listed in `.github/allowed_signers` (fingerprint
 `SHA256:zdE5XRme7gitRrHpOjN0FIMpEO0sx/I4Afmh9N2mu7A`); a tag signed by any other key is refused.
+From 0.8.0 a new key signs, RSA-4096 (fingerprint `SHA256:bLRFPUL0H8MxO2QwnlF9mXlTz9fejxnq8qyJJPyc+jE`), published in
+README.md's "Install" by 0.7.0. It replaces the old line in `.github/allowed_signers` after 0.7.0 is released.
 
 1. Merge a PR that sets `VERSION` and `VERSION` in `bin/pvebreakglass` to the new `X.Y.Z` (a test checks they agree)
    and adds its notes to README.md's "Upgrading".
