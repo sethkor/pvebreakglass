@@ -112,8 +112,12 @@ repository at the same time (whoever can change the repository can change its co
 ```sh
 git fetch origin tag v$v
 git -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false \
-  -c gpg.ssh.allowedSignersFile=YOUR_SIGNERS_FILE verify-tag v$v   # your copy of the key's allowed_signers line
+  -c gpg.ssh.allowedSignersFile=YOUR_SIGNERS_FILE verify-tag v$v   # your copy of that release's key, alone in its file
 ```
+
+A good check prints `Good "git" signature for pvebreakglass-release` and exits 0. If it prints `Good "git" signature
+with` and then `No principal matched.`, the tag was signed with a key that isn't in your file: it isn't genuine, or you
+used the other key's file.
 
 (The three `false` settings make git refuse a PGP or X.509 signature, which it would otherwise check against your own
 keyring instead of that file.)
@@ -144,8 +148,10 @@ signed tag after 0.7.0, checked with the new key, and keep it with your copy of 
 | `v0.7.0` | `59192da53c8dcc774ffa1e33779cb80f8f27b8d1` |
 
 **To get the new key**, take it from 0.7.0's signed tag, not from this page: check that tag against your copy of the old
-key, as above with `v=0.7.0`, then copy the `ssh-rsa` line that `git show v0.7.0:README.md` prints here into your
-signers file. Take the old line out once you no longer check releases up to 0.7.0. The two lines, the old key's first:
+key, as above with `v=0.7.0`, then copy the `ssh-rsa` line that `git show v0.7.0:README.md` prints here into a signers
+file of its own. **Keep each key in its own file:** with both in one, git would accept a later release signed with the
+old key too. (The README in 0.7.0 and 0.8.0 says to put both in one file.) Use the old key's file only for releases up
+to 0.7.0. The two lines, the old key's first:
 
 ```text
 pvebreakglass-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEZ+BNY/+JQNz4PGmbeZTzIo0xAiqzFr8cOtK3j6mN6e
@@ -646,8 +652,9 @@ does. The CA matters most, since it has no expiry and signs root's certificates;
 time only while its certificate lasts.
 
 - **CA:** `install --create-ca` makes `rsa`, or the `--ca-type` you give. `mldsa87-p384` or `mldsa44-ed25519` is
-  better once every node's sshd takes it. A cluster's CA is never changed by an upgrade; replacing it is [Rotate the
-  CA](#rotate-the-ca).
+  better once every node's sshd takes it. An upgrade never changes a cluster's CA, so **one made before 0.7.0 is still
+  Ed25519 until you replace it: do that by the end of 2027** ([Rotate the CA](#rotate-the-ca)). `CA type` in
+  `pvebreakglass status` shows which type yours is.
 - **Throwaway key:** `bg.sh` makes `ecdsa-p384`, or the `BG_KEY_TYPE` you set (up to 0.7.0 it made `ed25519`). Every
   type but `ed25519` needs 0.7.0 or later on every node, and a relay that passes it on.
 
@@ -808,8 +815,9 @@ pass.
 There's no revocation list: rotating the CA is the only way to kill a certificate before it expires. There are two ways,
 and both need quorum:
 
-- **[With an overlap](#with-an-overlap)**, to move to another [key type](#key-types) or as routine: every node trusts
-  the old and the new CA until you've seen the new one work, so break-glass is never without a way in.
+- **[With an overlap](#with-an-overlap)**, to move to another [key type](#key-types), as every Ed25519 CA (the only
+  type before 0.7.0) should by the end of 2027, or as routine: every node trusts the old and the new CA until you've
+  seen the new one work, so break-glass is never without a way in.
 - **[At once](#at-once)**, when the old CA key may be in someone else's hands: a node that held `/etc/pve/priv` has left
   the cluster or been reinstalled, a compromise is suspected, or the CA file is lost. An overlap would keep the
   old key good for root.
@@ -1092,15 +1100,19 @@ first.
     type it's given is now `ecdsa-sha2-nistp384`.
   - **To go back,** set `BG_KEY_TYPE=ed25519`, in the client's config file or the environment. For a client that
     already sets `BG_KEY_TYPE`, nothing changes.
+  - **Your CA is still the one you had:** if it's Ed25519, replace it by the end of 2027, as 0.7.0's entry says.
   - **If you check release tags,** this is the first release signed with the RSA-4096 key ([Install](#install)).
 - **0.7.0:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)), a CA
-  rotation [with an overlap](#with-an-overlap), and the key that signs releases after 0.7.0.
-  Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519
-  keys. The upgrade from 0.5.0 was tested on a real cluster, and the RSA and P-384 types and the CA rotation on one
-  Proxmox VE node. No cluster of several nodes has changed its CA with the new steps ([Tested with](#tested-with)).
-  What's different:
-  - **If you check release tags, add the new release key** to your signers file once you've checked this release's tag:
-    releases after 0.7.0 are signed with it, not with the key that signs this one ([Install](#install)).
+  rotation [with an overlap](#with-an-overlap), and the key that signs releases after 0.7.0. Upgrading changes nothing
+  for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519 keys. The upgrade
+  from 0.5.0 was tested on a real cluster, and the RSA and P-384 types and the CA rotation on one Proxmox VE node. No
+  cluster of several nodes has changed its CA with the new steps ([Tested with](#tested-with)).
+  What's different, and what to do:
+  - **Replace a CA made before 0.7.0 by the end of 2027.** It's Ed25519, which NIST disallows after that ([Key
+    types](#key-types)), and no upgrade replaces it for you. `CA type` in `pvebreakglass status` shows what yours is.
+    Once every node runs 0.7.0 or later, follow [With an overlap](#with-an-overlap).
+  - **If you check release tags, put the new release key in a signers file of its own** once you've checked this
+    release's tag: releases after 0.7.0 are signed with it, not with the key that signs this one ([Install](#install)).
   - **A new CA is RSA of 4096 bits**, not Ed25519, unless `--ca-type` says otherwise. An older release's `install`
     refuses a CA that isn't Ed25519, so going back to one after rotating means rotating again.
   - **Upgrade every node (and change a relay that only passes on `ssh-ed25519`) and the client's `bg.sh` before setting
