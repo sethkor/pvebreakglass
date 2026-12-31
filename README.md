@@ -918,7 +918,8 @@ How the code on main behaves today:
   `install`: its key is deleted by then, so only a copy taken earlier could still sign. On a node that was missed,
   `status` says `sshd trust: a DIFFERENT key (run install)`, so check each one ([step 7](#with-an-overlap)).
   `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no first
-  one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed).
+  one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed). The maintainer
+  accepted this on 31 December 2026: it's the cost of never being without a way in while the CA changes.
 - **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
   release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless
   you make those of a newer type. The CA is the one that lasts and that signs for root. The hybrids need OpenSSH 10.6
