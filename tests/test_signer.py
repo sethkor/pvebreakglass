@@ -799,6 +799,20 @@ class SignTest(unittest.TestCase):
         self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+    def test_a_point_off_the_curve_is_refused_before_the_code_is_spent(self):
+        """KEYS' P-384 key has the right shape, but its point isn't on the curve: only a real ssh-keygen says so."""
+        pub = KEYS["ecdsa-p384"]
+        self.assertEqual(pbg.key_type(*pub.split()), "ecdsa-p384")
+        accepts = {"pubkeyacceptedalgorithms " + ",".join(pbg.KEY_TYPES["ecdsa-p384"].logs_in)}
+        r = pbg.Run(self.cfg, "alice@192.0.2.10")
+        with mock.patch.object(pbg, "effective", return_value=accepts), mock.patch.object(pbg.Run, "post") as post, \
+                self.assertRaises(SystemExit) as e:
+            pbg.sign(r, [code_at(time.time()), *pub.split()])
+        self.assertIn("can't read that ecdsa-sha2-nistp384 key", str(e.exception.code))
+        post.assert_not_called()
+        self.assertEqual(pbg.load_state(self.cfg)["last"], 0)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
     def test_real_keys_and_certificates(self):
         """Every type this machine's ssh-keygen can make, as the CA and as the client's key, signed for real."""
         d, have = pathlib.Path(self.tmp.name), {}

@@ -618,8 +618,8 @@ time only while its certificate lasts.
 (`CASignatureAlgorithms`, from each address it checks) before it makes a CA or trusts one, and changes nothing if the
 CA's type isn't among them. sshd wouldn't only refuse that CA's certificates: a line of a type it doesn't know can
 stop it reading the lines after it. `sign` asks the signing node's sshd the same about a throwaway key that isn't
-Ed25519 (`PubkeyAcceptedAlgorithms`) before it spends the code; it can't ask the other nodes, so keep them on one
-OpenSSH release.
+Ed25519 (`PubkeyAcceptedAlgorithms`), and has `ssh-keygen` read the key, before it spends the code; it can't ask the
+other nodes, so keep them on one OpenSSH release.
 
 ### Node commands
 
@@ -863,7 +863,8 @@ quorum, use `bg.sh`, or a node's own console with root's password.
 1. **Shape:** a 6-digit code and a public key of one of the [types it takes](#key-types), nothing else. The key is
    decoded: the type inside must be the one named, every field the length that type has, with nothing after them, and
    an RSA key must have at least 3072 bits. For a type other than Ed25519, this node's sshd must accept its
-   certificates (checked after step 2).
+   certificates, and its `ssh-keygen` must be able to read the key, which catches a point that isn't on the curve (both
+   checked after step 2).
 2. **Address:** the client's address (the SSH connection's, or a relay's `by=`) must be inside `CLIENT_NETS`. `ping`
    checks this too, so a client finds out before it spends a code.
 3. **Lockout:** with `MAX_FAILS` wrong codes in the last `FAIL_WINDOW` seconds, everything is refused, a correct

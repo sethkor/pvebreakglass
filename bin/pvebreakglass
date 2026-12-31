@@ -592,6 +592,8 @@ def sign(r, rest):
     if kind != "ed25519" and not set(KEY_TYPES[kind].logs_in) & algorithms(effective(ip), "pubkeyacceptedalgorithms"):
         r.refuse(f"this node's sshd doesn't accept a certificate for a {kind} key (PubkeyAcceptedAlgorithms): use "
                  "another type; the code isn't spent")
+    if kind != "ed25519" and not readable(word, key):
+        r.refuse(f"this node's ssh-keygen can't read that {word} key, so it couldn't sign it; the code isn't spent")
     r.check_code(code, "root certificate")
     serial = int(time.time())
     kid = f"{cfg.key_id_prefix}:{r.who}:{serial}"
@@ -616,6 +618,15 @@ def sign(r, rest):
     r.post("\U0001F513", f"root certificate issued, valid until {until}, from {ip} only (serial {serial}); "
                          "each login with it is announced")
     sys.stdout.write(cert)
+
+
+def readable(word, key):
+    """Whether this node's ssh-keygen reads the public key: what key_type leaves to it, such as a point that isn't on
+    the curve, which would otherwise fail only at signing, with the code spent."""
+    with tempfile.TemporaryDirectory(prefix="pvebreakglass-sign-", ignore_cleanup_errors=True) as d:
+        with open(f"{d}/k.pub", "w") as f:
+            f.write(f"{word} {key}\n")
+        return _run(["ssh-keygen", "-lf", f"{d}/k.pub"]).returncode == 0
 
 
 def masked(word):
