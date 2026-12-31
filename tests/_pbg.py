@@ -37,7 +37,7 @@ POINT = b"\x04" + bytes.fromhex(
     "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
 # A key of each type, made here in OpenSSH's layout (sshkey.c; for the hybrids ssh-mldsa-eddsa.c and ssh-mldsa-ecdsa.c
 # of 10.7p2): the right shape, not real keys. test_signer checks the layout against ssh-keygen's own keys, for the types
-# the machine's OpenSSH has
+# the machine's OpenSSH has, and real_openssh.py for both hybrids
 KEYS = {
     "rsa": rsa_line(4096),
     "ecdsa-p384": line("ecdsa-sha2-nistp384", b"nistp384", POINT),
