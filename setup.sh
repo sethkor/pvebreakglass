@@ -13,6 +13,8 @@
 #   --from ADDRS      the addresses that key may be used from (authorized_keys' from=; required with --key)
 #   --create-ca       create the cluster's CA on the first node: only for a cluster without one, and refused
 #                     otherwise (so a second CA can't appear by accident). Without it, a cluster with no CA is refused
+#   --ca-type TYPE    with --create-ca, the CA's type: rsa (4096 bits, the default), ecdsa-p384, ed25519,
+#                     mldsa44-ed25519 or mldsa87-p384. Refused unless every node's sshd takes it as a CA
 #   --identity FILE   log in to the nodes with this key (and its certificate beside it) only. On a cluster already set
 #                     up, root has no SSH password login or standing key left: `bg.sh sign <code>`, then --identity
 #                     with bg.sh's key, $(bg.sh dir)/k
@@ -22,8 +24,9 @@
 #   1. Logs in to every node as root once (one multiplexed SSH connection per node: your key, or the password if root
 #      still has one) and checks each: a Proxmox VE node with python3 3.11 or later, /etc/pve mounted, every node in
 #      the same cluster, the config (--config, or each node's own) accepted by this release's pvebreakglass, run from
-#      a temporary directory, a CA already there unless --create-ca (and none with it), and with --key no other line
-#      for that key in authorized_keys. Nothing is changed until every node passes, and you've said yes to the plan.
+#      a temporary directory, a CA already there unless --create-ca (and none with it), an sshd that takes a CA of its
+#      type, and with --key no other line for that key in authorized_keys. Nothing is changed until every node passes,
+#      and you've said yes to the plan.
 #   2. Installs bin/pvebreakglass, and the config and webhook files if given, on every node. With --key, also the
 #      key's authorized_keys line (once in the cluster's shared file, and in each node's own file where a node has
 #      one) and the client config if there isn't one, before install turns SSH passwords off: if a later step fails,
@@ -51,14 +54,14 @@ script=$here/bin/pvebreakglass
 pbg=/usr/local/sbin/pvebreakglass
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$script")
 
-domain="" config="" webhook="" key="" as=client from="" identity="" create=0 yes=0 nodes=()
+domain="" config="" webhook="" key="" as=client from="" identity="" create=0 ca_type="" yes=0 nodes=()
 while (( $# )); do
   case $1 in
-    --domain|--config|--webhook|--key|--as|--from|--identity)
+    --domain|--config|--webhook|--key|--as|--from|--identity|--ca-type)
       (( $# >= 2 )) || die "$1 needs a value"
       case $1 in
         --domain) domain=$2;; --config) config=$2;; --webhook) webhook=$2;;
-        --key) key=$2;; --as) as=$2;; --from) from=$2;; --identity) identity=$2;;
+        --key) key=$2;; --as) as=$2;; --from) from=$2;; --identity) identity=$2;; --ca-type) ca_type=$2;;
       esac
       shift 2;;
     --yes) yes=1; shift;;
@@ -76,6 +79,11 @@ done
 [[ -z $domain || $domain =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "--domain '$domain' isn't a domain name"
 [[ -z $config || -f $config ]] || die "--config $config: no such file"
 [[ -z $identity || -f $identity ]] || die "--identity $identity: no such file (bg.sh sign <code> first?)"
+if [[ -n $ca_type ]]; then
+  (( create )) || die "--ca-type goes with --create-ca"
+  [[ $ca_type =~ ^(rsa|ecdsa-p384|ed25519|mldsa44-ed25519|mldsa87-p384)$ ]] \
+    || die "--ca-type '$ca_type': rsa, ecdsa-p384, ed25519, mldsa44-ed25519 or mldsa87-p384"
+fi
 [[ -z $webhook || -s $webhook ]] || die "--webhook $webhook: no such file, or empty"
 if [[ -n $config ]]; then
   grep -Eq '^[[:space:]]*CLIENT_NETS=' "$config" || die "$config sets no CLIENT_NETS"
@@ -92,7 +100,7 @@ if [[ -n $key ]]; then
   [[ -n $from ]] || die "--key needs --from: the addresses that key may be used from"
   [[ $from =~ ^[A-Za-z0-9.:/*?!%,-]+$ ]] || die "--from '$from': addresses, CIDRs or wildcards, comma separated, no spaces"
   read -r ktype keyb64 kcomment < "$key" || true
-  [[ $ktype =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)$ \
+  [[ $ktype =~ ^(ssh-ed25519|ssh-rsa|ssh-mldsa44-ed25519|ssh-mldsa87-p384|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)$ \
      && $keyb64 =~ ^[A-Za-z0-9+/]+=*$ ]] || die "--key $key isn't an SSH public key"
   [[ -z ${kcomment:-} || $kcomment =~ ^[A-Za-z0-9@._+:\ -]+$ ]] || die "--key $key: its comment has unusual characters"
   keyline="restrict,from=\"$from\",command=\"/usr/local/sbin/pvebreakglass sign --as $as\" $ktype $keyb64${kcomment:+ $kcomment}"
@@ -188,7 +196,8 @@ for i in "${!nodes[@]}"; do
   echo "${nodes[$i]}: ok"
 done
 # This release's pvebreakglass, from a temporary directory, must accept the config each node will have (--config, or
-# its own), before any node gets the new script; its status on the first node also says whether there's a CA
+# its own), before any node gets the new script; its status on the first node also says whether there's a CA,
+# and on each node which types of CA its sshd takes (the cluster has one CA, so its type must suit every node)
 ca0=""
 for i in "${!nodes[@]}"; do
   (( fail == 0 )) || break
@@ -203,6 +212,11 @@ for i in "${!nodes[@]}"; do
     echo "$n: config refused by pvebreakglass $version: $(tail -n 1 <<< "$out")"; fail=1; continue
   fi
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
+  takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
+  if (( create )); then want=${ca_type:-rsa}; else want=$(sed -n 's/^CA type: //p' <<< "$out"); fi
+  if [[ -n $want && " $takes " != *" $want "* ]]; then
+    echo "$n: its sshd doesn't take a CA of type $want (it takes: ${takes:-?})"; fail=1; continue
+  fi
   echo "$n: config accepted"
 done
 if (( fail == 0 )); then
@@ -226,7 +240,7 @@ if [[ -n $key ]]; then
   echo "- ping every node with $key's key, and stop before pvebreakglass install if one fails"
 fi
 if (( create )); then
-  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA)"
+  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA, type ${ca_type:-rsa})"
   (( ${#nodes[@]} == 1 )) || echo "- ${nodes[*]:1}: pvebreakglass install"
 else
   echo "- ${nodes[*]}: pvebreakglass install (the cluster's CA: $ca0)"
@@ -333,7 +347,7 @@ fi
 
 say "4. pvebreakglass install"
 for i in "${!nodes[@]}"; do
-  c=""; (( i == 0 && create )) && c=" --create-ca"
+  c=""; (( i == 0 && create )) && c=" --create-ca${ca_type:+ --ca-type $ca_type}"
   echo "-- ${nodes[$i]}: pvebreakglass install$c"
   on "$i" "$pbg install$c" < /dev/null \
     || locked "${nodes[$i]}: install failed (above). The nodes after it have the new files (step 2) but haven't run install"

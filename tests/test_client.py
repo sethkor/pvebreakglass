@@ -260,6 +260,27 @@ class Session(unittest.TestCase):
         self.assertEqual([(c["dest"], c["cmd"][:3]) for c in self.log()],
                          [("relay", ["sign", "123456", "ssh-ed25519"])])
 
+    def test_the_key_type(self):
+        conf = pathlib.Path(self.tmp, "client")
+        for kind, word in ((None, "ssh-ed25519"), ("ed25519", "ssh-ed25519"), ("rsa", "ssh-rsa"),
+                           ("ecdsa-p384", "ecdsa-sha2-nistp384"), ("mldsa44-ed25519", "ssh-mldsa44-ed25519"),
+                           ("mldsa87-p384", "ssh-mldsa87-p384")):
+            with self.subTest(kind=kind):
+                conf.write_text(f"BG_KEY_TYPE={kind}\n" if kind else "")
+                sent = len(self.sent())
+                r = self.bg("sign", "123456", BG_CONFIG=str(conf))
+                if (kind or "").startswith("mldsa") and "ssh-keygen can't make" in r.stderr:   # an older OpenSSH here
+                    self.assertEqual((r.returncode, len(self.sent())), (2, sent))
+                    continue
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.log()[-1]["cmd"][2], word)
+                self.ok("run", "node1", "true", BG_CONFIG=str(conf))
+                self.ok("stop")
+        before = self.log()
+        for bad in ("dsa", "-f/x", "rsa -b 1024"):
+            self.refused("BG_KEY_TYPE '", "sign", "123456", BG_KEY_TYPE=bad)
+        self.assertEqual(self.log(), before)
+
     def test_a_bad_code_is_never_sent(self):
         for args, stdin in ((("sign", "12345"), None), (("sign", ""), None), (("sign",), None),
                             (("sign",), "12 3456\n")):

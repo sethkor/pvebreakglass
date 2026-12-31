@@ -59,6 +59,9 @@ FAKE_SSH = textwrap.dedent(r'''
         if cmd.startswith("PVEBREAKGLASS_CONFIG=") and host in env("FAKE_BAD_CONFIG").split(","):
             print("config: unknown setting CLIENT_NET"); sys.exit(1)
         print("CA: " + (env("FAKE_CA_" + host) or ca.read_text() if ca.exists() else "none (install --create-ca)"))
+        if ca.exists():
+            print("CA type: " + env("FAKE_CA_TYPE", "ed25519"))
+        print("CA types sshd takes: " + env("FAKE_TAKES_" + host, "rsa ecdsa-p384 ed25519"))
         print("sshd trust: " + ("this CA" if installed.exists() else "not installed (run install)"))
         print("watcher: " + ("active" if installed.exists() else "inactive"))
         if ";" in cmd:
@@ -303,6 +306,33 @@ class Setup(unittest.TestCase):
         self.assertIn("join it to that cluster first", r.stdout)
         self.assertEqual(self.changes(), [])
 
+    def test_the_type_of_a_new_ca(self):
+        """Given to the first node's install, and refused unless every node's sshd takes it."""
+        (self.tmp / "state" / "ca").unlink()
+        new = ("--config", str(self.config), "--create-ca")
+        hybrid = {"FAKE_TAKES_n1": "rsa ecdsa-p384 ed25519 mldsa44-ed25519"}
+        for args, fake, says in (((), {"FAKE_TAKES_n2": "ed25519"}, "n2: its sshd doesn't take a CA of type rsa"),
+                                 (("--ca-type", "mldsa44-ed25519"), hybrid,
+                                  "n2: its sshd doesn't take a CA of type mldsa44-ed25519 (it takes: rsa ecdsa-p384"),
+                                 (("--ca-type", "rsa"), {"FAKE_TAKES_n1": "unknown (sshd -T failed for 192.0.2.1)"},
+                                  "n1: its sshd doesn't take a CA of type rsa (it takes: unknown (sshd -T failed")):
+            with self.subTest(args=args, fake=fake):
+                r = self.run_setup(*new, *args, "n1", "n2", **fake)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(says, r.stdout)
+                self.assertEqual(self.changes(), [])
+        r = self.run_setup(*new, "--ca-type", "ecdsa-p384", "n1", "n2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(PBG + " install --create-ca --ca-type ecdsa-p384", self.cmds("n1"))
+        self.assertIn(PBG + " install", self.cmds("n2"))
+
+    def test_a_node_that_doesnt_take_the_clusters_ca(self):
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_CA_TYPE="mldsa87-p384",
+                           FAKE_TAKES_n1="rsa mldsa87-p384")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n2: its sshd doesn't take a CA of type mldsa87-p384", r.stdout)
+        self.assertEqual(self.changes(), [])
+
     def test_identity_for_a_cluster_already_set_up(self):
         k = self.tmp / "k"
         k.write_text("key\n")
@@ -400,6 +430,7 @@ class Setup(unittest.TestCase):
                      ("--key", str(self.key), "--from", "192.0.2.10", "--as", "Alice", "n1"),
                      ("--config", str(self.config), "--webhook", str(self.tmp / "empty"), "n1"),
                      ("--as", "alice", "n1"), ("--key", str(self.config), "--from", "192.0.2.10", "n1"),
+                     ("--ca-type", "rsa", "n1"), ("--create-ca", "--ca-type", "rsa --x", "n1"),
                      ("--identity", str(self.tmp / "nokey"), "n1"), ("--frob", "n1")):
             with self.subTest(args=args):
                 r = self.run_setup(*args)

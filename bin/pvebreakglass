@@ -6,12 +6,13 @@ cluster's own root-only store (/etc/pve/priv), tied to the client's address. Eve
 login made with one is logged and announced. Runs as root on every node; Python 3.11+ standard library only.
 
   pvebreakglass enrol                    as root in a terminal (the node's web shell): a new authenticator secret
-  pvebreakglass install [--create-ca]    set this node up: the CA (created only with --create-ca, on one node,
+  pvebreakglass install [--create-ca [--ca-type TYPE]]
+                                         set this node up: the CA (created only with --create-ca, on one node,
                                          once), sshd trusting it for root, key-only root, the login watcher
   pvebreakglass status                   what is set up on this node, and the code state
   pvebreakglass watch-root               follow sshd's journal, announce every certificate login (the unit)
   pvebreakglass sign [--as NAME|--relay] only as an SSH forced command (root's authorized_keys): the client sends
-                                         `ping` or `sign <code> ssh-ed25519 <base64 key>` and gets the certificate
+                                         `ping` or `sign <code> <key type> <base64 key>` and gets the certificate
   pvebreakglass check-code WHAT          as root: spend a code (read from stdin) on another action, WHAT, under
                                          sign's rules and state; exit 0 if accepted, 2 if the code is refused,
                                          1 for any other failure
@@ -56,14 +57,40 @@ REFUSED = 2                                             # check-code's exit stat
                                                         # reused, locked out); 1 is any other failure
 CODE = re.compile(r"^[0-9]{6}\Z")
 CURSOR = re.compile(r"^[A-Za-z0-9=;]{1,500}\Z")         # a journal position, as journalctl prints it
-ED25519 = re.compile(r"^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\Z")   # the base64 of an ed25519 public key
-CA_PUB = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}\Z")
 WHAT = re.compile(r"^[A-Za-z][A-Za-z0-9 _()-]{0,63}\Z")   # check-code's action, as announced and logged (no
                                                         # . : / so it can't be a link or a domain chat apps link):
 DIGIT_RUN = re.compile(r"[0-9]{3}")                       # never 3 digits in a row, so a code given by mistake as
                                                           # WHAT (or half of "123 456") can't reach the journal
 NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")          # who asked: --as NAME, or the name part of a relay's by=
 WHO = re.compile(r"^([a-z][a-z0-9_-]{0,31})@([0-9A-Fa-f.:]{2,45})\Z")
+
+
+@dataclass(frozen=True)
+class KeyType:
+    """A type of SSH key taken as the CA or as the throwaway key a client sends. OpenSSH's own names for it."""
+    word: str        # in a public key, as in "ssh-rsa AAAA..."
+    make: tuple      # ssh-keygen's arguments for a new one
+    signs: str       # as a CA: the signature ssh-keygen -s makes, which sshd must allow (CASignatureAlgorithms)
+    logs_in: tuple   # with a certificate: what sshd must accept, any of them (PubkeyAcceptedAlgorithms)
+
+
+# By the names --ca-type (and the client's BG_KEY_TYPE) take. The two ML-DSA ones are hybrids with a classical key:
+# mldsa44-ed25519 is in OpenSSH 10.6 (as a CA by default from 10.6p2) and mldsa87-p384 in 10.7; their certificate names
+# have no -v01@openssh.com
+KEY_TYPES = {
+    "rsa": KeyType("ssh-rsa", ("-t", "rsa", "-b", "4096"), "rsa-sha2-512",
+                   ("rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com")),
+    "ecdsa-p384": KeyType("ecdsa-sha2-nistp384", ("-t", "ecdsa", "-b", "384"), "ecdsa-sha2-nistp384",
+                          ("ecdsa-sha2-nistp384-cert-v01@openssh.com",)),
+    "ed25519": KeyType("ssh-ed25519", ("-t", "ed25519"), "ssh-ed25519", ("ssh-ed25519-cert-v01@openssh.com",)),
+    "mldsa44-ed25519": KeyType("ssh-mldsa44-ed25519", ("-t", "mldsa44-ed25519"), "ssh-mldsa44-ed25519",
+                               ("ssh-mldsa44-ed25519-cert",)),
+    "mldsa87-p384": KeyType("ssh-mldsa87-p384", ("-t", "mldsa87-p384"), "ssh-mldsa87-p384",
+                            ("ssh-mldsa87-p384-cert",)),
+}
+KEY_WORDS = {t.word: name for name, t in KEY_TYPES.items()}
+CA_TYPE = "rsa"            # what --create-ca makes without --ca-type
+RSA_BITS = (3072, 16384)   # an RSA key's size: the least taken here, and the most OpenSSH takes
 
 # Every setting, with its default. CLIENT_NETS has none on purpose: which networks may ask is the site's decision.
 DEFAULTS = {
@@ -202,6 +229,42 @@ def load_config(path=None):
     if os.geteuid() == 0 and (st.st_uid != 0 or st.st_mode & 0o022):
         raise ConfigError(f"{path} must be owned by root and writable by root only")
     return parse_config(text, path)
+
+
+# --- keys ------------------------------------------------------------------------------------------------------------
+
+def key_type(word, b64):
+    """The KEY_TYPES name of a public key (`word`, its type as the line names it, and its base64), or None if it isn't
+    exactly one of those: that type inside too, every field its right length, nothing after them, the base64 written
+    the one usual way. RSA: RSA_BITS, and the exponent 65537, which is what ssh-keygen makes."""
+    name = KEY_WORDS.get(word)
+    try:
+        blob = base64.b64decode(b64, validate=True)
+    except ValueError:
+        return None
+    if not name or base64.b64encode(blob).decode() != b64:
+        return None
+    fields = []
+    while blob:   # each field: its length in 4 bytes, then that many
+        n = int.from_bytes(blob[:4], "big")
+        if len(blob) < 4 + n:
+            return None
+        fields.append(blob[4:4 + n])
+        blob = blob[4 + n:]
+    if len(fields) < 2 or fields[0] != word.encode():
+        return None
+    key = fields[-1]
+    if name == "rsa":   # the exponent, then the modulus: a leading zero byte only where its top bit is set
+        n = int.from_bytes(key, "big")
+        ok = (fields[1:-1] == [b"\x01\x00\x01"] and RSA_BITS[0] <= n.bit_length() <= RSA_BITS[1] and n % 2
+              and len(key) == n.bit_length() // 8 + 1)
+    elif name == "ecdsa-p384":   # the curve, then an uncompressed point
+        ok = fields[1:-1] == [b"nistp384"] and len(key) == 97 and key[0] == 4
+    elif name == "mldsa87-p384":   # one field: the ML-DSA-87 key, then the P-384 point with its own length
+        ok = len(fields) == 2 and len(key) == 2592 + 4 + 97 and key[2592:2597] == b"\0\0\0\x61\x04"
+    else:   # one field; ML-DSA-44's is that key and the Ed25519 one
+        ok = len(fields) == 2 and len(key) == {"ed25519": 32, "mldsa44-ed25519": 1312 + 32}[name]
+    return name if ok else None
 
 
 # --- TOTP and the code state ---------------------------------------------------------------------------------------
@@ -492,19 +555,24 @@ def cert_args(cfg, kid, serial, ip, pub):
 
 def sign(r, rest):
     cfg = r.cfg
-    if len(rest) != 3 or rest[1] != "ssh-ed25519":
-        r.refuse("usage: sign <6-digit code> ssh-ed25519 <base64 key>")
-    code, key = rest[0], rest[2]
+    if len(rest) != 3 or rest[1] not in KEY_WORDS:
+        r.refuse(f"usage: sign <6-digit code> <key type> <base64 key>; key types: {', '.join(KEY_WORDS)}")
+    code, word, key = rest
     if not CODE.match(code):
         r.refuse("the code is 6 digits")
-    if not ED25519.match(key):
-        r.refuse("not an ed25519 public key")
+    kind = key_type(word, key)
+    if not kind:
+        r.refuse(f"not a {word} public key" + (f" of at least {RSA_BITS[0]} bits" if word == "ssh-rsa" else ""))
     ip = client_address(cfg, r.who)
     if isinstance(ip, str):
         r.refuse(ip)
     r.totp_secret()   # refuses before the code is looked at if there's none
     if not os.path.exists(cfg.ca):
         r.refuse("no CA key: run `pvebreakglass install --create-ca` on one node")
+    # A type this node's sshd may not know is refused before the code is spent (another node's sshd isn't asked)
+    if kind != "ed25519" and not set(KEY_TYPES[kind].logs_in) & algorithms(effective(ip), "pubkeyacceptedalgorithms"):
+        r.refuse(f"this node's sshd doesn't accept a certificate for a {kind} key (PubkeyAcceptedAlgorithms): use "
+                 "another type; the code isn't spent")
     r.check_code(code, "root certificate")
     serial = int(time.time())
     kid = f"{cfg.key_id_prefix}:{r.who}:{serial}"
@@ -512,7 +580,7 @@ def sign(r, rest):
     try:
         with tempfile.TemporaryDirectory(prefix="pvebreakglass-sign-", ignore_cleanup_errors=True) as d:
             with open(f"{d}/k.pub", "w") as f:
-                f.write(f"ssh-ed25519 {key} break-glass\n")
+                f.write(f"{word} {key} break-glass\n")
             p = subprocess.run(cert_args(cfg, kid, serial, ip, f"{d}/k.pub"), stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, errors="replace", timeout=30, check=False)
             if p.returncode != 0:
@@ -534,8 +602,8 @@ def sign(r, rest):
 def masked(word):
     """A client's word as logged: every run of digits masked, whatever the command and however it's quoted or typed
     ('123 456', 123-456, 12345o), since an unspent code mustn't reach the journal, which more than root can read. Only
-    the key type and a well-formed public key are shown as they are."""
-    return word if word == "ssh-ed25519" or ED25519.match(word) else re.sub(r"\d+", "******", word)
+    a key type and a well-formed public key are shown as they are."""
+    return word if word in KEY_WORDS or any(key_type(w, word) for w in KEY_WORDS) else re.sub(r"\d+", "******", word)
 
 
 def serve(opts, env=None):
@@ -559,7 +627,7 @@ def serve(opts, env=None):
     if "SSH_CONNECTION" not in env:
         r.refuse("`sign` runs only as an SSH forced command (root's authorized_keys)")
     if not env.get("SSH_ORIGINAL_COMMAND", "").strip():
-        r.refuse("no command: this key only takes `ping` or `sign <code> ssh-ed25519 <key>`")
+        r.refuse("no command: this key only takes `ping` or `sign <code> <key type> <key>`")
     try:
         r.cfg = load_config(CONFIG_FILE)   # never the environment's choice: AcceptEnv could let a client set it
     except ConfigError as e:
@@ -585,7 +653,7 @@ def serve(opts, env=None):
     elif args[:1] == ["sign"]:
         sign(r, args[1:])
     else:
-        r.refuse("commands: ping, sign <6-digit code> ssh-ed25519 <base64 key>")
+        r.refuse("commands: ping, sign <6-digit code> <key type> <base64 key>")
 
 
 def check_code(cfg, rest, stdin=None):
@@ -789,11 +857,16 @@ def status(cfg):
     if pub:
         fp = _run(["ssh-keygen", "-lf", cfg.ca + ".pub"]).stdout.split()
         print(f"CA: {fp[1] if len(fp) > 1 else '?'}")
+        print(f"CA type: {(key_type(*pub) if len(pub) == 2 else None) or 'not one it takes'}")
     else:
         print("CA: none (pvebreakglass install --create-ca, on one node)")
     trusted = (_read(f"{cfg.sshd_dir}/pvebreakglass-ca.pub") or "").split()[:2]
     print("sshd trust: " + ("this CA" if pub and trusted == pub else "a DIFFERENT key (run install)" if trusted
                             else "not installed (run install)"))
+    try:
+        print("CA types sshd takes: " + (" ".join(ca_types(cfg)) or "none"))
+    except (SetupError, OSError, subprocess.SubprocessError) as e:   # status goes on: it's what you'd look at
+        print(f"CA types sshd takes: unknown ({e})")
     print("watcher: " + (_run(["systemctl", "is-active", UNIT]).stdout.strip() or "?"))
     st = load_state(cfg)
     last = time.strftime("%Y-%m-%d %H:%M", time.localtime(st["last"] * STEP)) if st["last"] else "never"
@@ -808,28 +881,70 @@ class SetupError(Exception):
     pass
 
 
-def ensure_ca(cfg, create):
-    """The CA's public key ("ssh-ed25519 <base64>"); the pair is made only with create (one node, once)."""
-    ca = cfg.ca
+def algorithms(settings, keyword):
+    """One of sshd's algorithm lists, from effective()'s settings, as a set (empty if it isn't there)."""
+    return {a for s in settings or () if s.startswith(keyword + " ") for a in s.split(" ", 1)[1].split(",")}
+
+
+def ca_types(cfg):
+    """The KEY_TYPES this node's sshd takes as a CA, for a root login from every check address. OpenSSH's own list of
+    what it can do is no answer: 10.6p1 has mldsa44-ed25519 and refuses it as a CA until it's configured."""
+    taken = list(KEY_TYPES)
+    for a in check_addresses(cfg):
+        t = effective(a)
+        if t is None:
+            raise SetupError(f"sshd -T failed for {a}")
+        taken = [k for k in taken if KEY_TYPES[k].signs in algorithms(t, "casignaturealgorithms")]
+    return taken
+
+
+def check_ca_type(cfg, kind):
+    """Refuses a CA whose certificates this node's sshd wouldn't take: nobody could log in to it with one."""
+    taken = ca_types(cfg)
+    if kind not in taken:
+        raise SetupError(f"this node's sshd doesn't take certificates from a CA of type {kind} (CASignatureAlgorithms; "
+                         f"it takes: {', '.join(taken) or 'none of the types here'}): nothing changed")
+
+
+def ensure_ca(cfg, create, kind=None):
+    """The CA's public key ("<type> <base64>"), of a type this node's sshd takes; the pair is made only with create
+    (one node, once), of the type `kind` (default CA_TYPE)."""
+    ca, made = cfg.ca, False
     if not (os.path.exists(ca) and os.path.getsize(ca) > 0):
         if not create:
             raise SetupError(f"no CA in {ca}: run `pvebreakglass install --create-ca` on one node first (once)")
+        check_ca_type(cfg, kind or CA_TYPE)
+        made = True
         os.makedirs(cfg.priv_dir, mode=0o700, exist_ok=True)
         for f in (ca, ca + ".pub"):
             if os.path.lexists(f):
                 os.unlink(f)
-        if _run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", CA_COMMENT, "-f", ca]).returncode != 0:
+        make = KEY_TYPES[kind or CA_TYPE].make
+        if _run(["ssh-keygen", "-q", *make, "-N", "", "-C", CA_COMMENT, "-f", ca]).returncode != 0:
             raise SetupError("ssh-keygen couldn't make the CA")
         print(f"new SSH CA created in {ca}")
     pub = " ".join((_read(ca + ".pub") or "").split()[:2])
     if not pub:
         p = _run(["ssh-keygen", "-y", "-f", ca])
         pub = " ".join(p.stdout.split()[:2])
-        if p.returncode == 0 and CA_PUB.match(pub):
+        if p.returncode == 0 and ca_kind(pub):
             write_private(ca + ".pub", f"{pub} {CA_COMMENT}\n")
-    if not CA_PUB.match(pub):
-        raise SetupError(f"{ca}.pub isn't an ed25519 public key")
+    found = ca_kind(pub)
+    if not found:
+        raise SetupError(f"{ca}.pub isn't a public key of a type it takes ({', '.join(KEY_TYPES)}; RSA of at least "
+                         f"{RSA_BITS[0]} bits)")
+    if kind and found != kind:
+        raise SetupError(f"the CA in {ca} is of type {found}, not {kind}: nothing changed (the README's Rotate the CA "
+                         "replaces it)")
+    if not made:
+        check_ca_type(cfg, found)
     return pub
+
+
+def ca_kind(pub):
+    """The KEY_TYPES name of a public key given as "<type> <base64>", or None."""
+    word, _, b64 = pub.partition(" ")
+    return key_type(word, b64)
 
 
 def sshd_files(cfg, ca_pub):
@@ -869,9 +984,12 @@ def check_addresses(cfg):
 
 
 def effective(a):
-    """sshd's effective settings for a root login from address `a`, from the files on disk; None if sshd -T fails."""
+    """sshd's effective settings for a root login from address `a`, from the files on disk, as "keyword value" with the
+    keyword in lower case (OpenSSH prints it so up to 10.3, and as PermitRootLogin from 10.4); None if sshd -T fails."""
     p = _run(["sshd", "-T", "-C", f"user=root,host=pvebreakglass,addr={a}"])
-    return set(p.stdout.splitlines()) if p.returncode == 0 else None
+    if p.returncode != 0:
+        return None
+    return {k.lower() + sep + v for k, sep, v in (line.partition(" ") for line in p.stdout.splitlines())}
 
 
 def widened(cfg):
@@ -975,11 +1093,14 @@ def unit_text():
 
 
 def install(cfg, opts):
-    if opts not in ([], ["--create-ca"]):
-        sys.exit("usage: pvebreakglass install [--create-ca]")
+    create, kind = opts[:1] == ["--create-ca"], None
+    if create and len(opts) == 3 and opts[1] == "--ca-type" and opts[2] in KEY_TYPES:
+        kind = opts[2]
+    elif opts not in ([], ["--create-ca"]):
+        sys.exit(f"usage: pvebreakglass install [--create-ca [--ca-type {'|'.join(KEY_TYPES)}]]")
     if not os.path.exists(BIN):
         raise SetupError(f"copy bin/pvebreakglass to {BIN} first (the unit and the forced command run it there)")
-    ca_pub = ensure_ca(cfg, opts == ["--create-ca"])
+    ca_pub = ensure_ca(cfg, create, kind)
     done = install_sshd(cfg, ca_pub)
     os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
     u = f"{cfg.unit_dir}/{UNIT}"
@@ -994,8 +1115,8 @@ def install(cfg, opts):
     print(f"{os.uname().nodename}: {done}; CA {fp[1] if len(fp) > 1 else '?'}; {UNIT} running")
 
 
-USAGE = ("usage: pvebreakglass enrol | install [--create-ca] | status | watch-root | sign [--as NAME | --relay] | "
-         "check-code WHAT")
+USAGE = ("usage: pvebreakglass enrol | install [--create-ca [--ca-type TYPE]] | status | watch-root | "
+         "sign [--as NAME | --relay] | check-code WHAT")
 
 
 def main(argv):

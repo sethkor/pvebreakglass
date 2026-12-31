@@ -1,5 +1,6 @@
 """Loads bin/pvebreakglass (a script without .py) as the module `pvebreakglass`, and helpers the tests share."""
 
+import base64
 import importlib.machinery
 import importlib.util
 import pathlib
@@ -14,6 +15,33 @@ _loader.exec_module(pbg)
 
 # RFC 6238's SHA-1 test secret, "12345678901234567890", in base32
 RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+def wire(*fields):
+    """The bytes of an SSH public key: each field after its length."""
+    return b"".join(len(f).to_bytes(4, "big") + f for f in fields)
+
+
+def line(word, *fields):
+    """A public key line, "<type> <base64>"."""
+    return f"{word} {base64.b64encode(wire(word.encode(), *fields)).decode()}"
+
+
+def rsa_line(bits, e=b"\x01\x00\x01"):
+    return line("ssh-rsa", e, ((1 << (bits - 1)) | 1).to_bytes(bits // 8 + 1, "big"))
+
+
+POINT = b"\x04" + b"\x01" * 96   # an uncompressed P-384 point's shape
+# A key of each type, made here in OpenSSH's layout (sshkey.c; for the hybrids ssh-mldsa-eddsa.c and ssh-mldsa-ecdsa.c
+# of 10.7p2): the right shape, not real keys. test_signer checks the layout against ssh-keygen's own keys, for the types
+# the machine's OpenSSH has
+KEYS = {
+    "rsa": rsa_line(4096),
+    "ecdsa-p384": line("ecdsa-sha2-nistp384", b"nistp384", POINT),
+    "ed25519": line("ssh-ed25519", b"\x01" * 32),
+    "mldsa44-ed25519": line("ssh-mldsa44-ed25519", b"\x01" * (1312 + 32)),
+    "mldsa87-p384": line("ssh-mldsa87-p384", b"\x01" * 2592 + wire(POINT)),
+}
 
 
 def config(tmp, **kw):

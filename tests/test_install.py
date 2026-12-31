@@ -1,14 +1,21 @@
 """install: the CA, the sshd files with their checks and roll-back, the watcher unit. No real sshd or systemd: _run
 is replaced by a fake that answers like them."""
 
+import os
 import pathlib
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from _pbg import config, pbg
+from _pbg import KEYS, config, pbg, rsa_line
 
-CA_PUB = "ssh-ed25519 " + "A" * 68
+CA_PUB = KEYS["rsa"]   # what --create-ca makes by default
+# What sshd -T prints as casignaturealgorithms: Debian 13's 10.0, then 10.7's, which has both hybrids
+SIGNS_10_0 = ("ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,"
+              "sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256")
+SIGNS_10_7 = SIGNS_10_0 + ",ssh-mldsa44-ed25519,ssh-mldsa87-p384"
 
 
 class FakeSystem:
@@ -16,6 +23,7 @@ class FakeSystem:
         self.cfg, self.calls = cfg, []
         self.sshd_t_rc, self.reload_rc, self.keyscan, self.override = 0, 0, "127.0.0.1 ssh-ed25519 AAAA\n", None
         self.before = None   # PermitRootLogin while the key-only drop-in isn't there yet
+        self.signs, self.mixed_case = SIGNS_10_0, False
 
     def __call__(self, cmd, **kw):
         self.calls.append(cmd)
@@ -24,12 +32,16 @@ class FakeSystem:
             rc = self.sshd_t_rc
         elif cmd[:2] == ["sshd", "-T"]:
             out = (f"trustedusercakeys {self.cfg.sshd_dir}/pvebreakglass-ca.pub\npermitrootlogin without-password\n"
-                   "passwordauthentication no\nkbdinteractiveauthentication no\n")
+                   f"passwordauthentication no\nkbdinteractiveauthentication no\ncasignaturealgorithms {self.signs}\n")
             key_only = pathlib.Path(f"{self.cfg.sshd_dir}/sshd_config.d/00-pvebreakglass-key-only.conf")
             if self.before and not key_only.exists():
                 out = out.replace("permitrootlogin without-password", f"permitrootlogin {self.before}")
             if self.override:
                 out = out.replace(*self.override)
+            if self.mixed_case:   # as OpenSSH prints it from 10.4
+                for k in ("TrustedUserCAKeys", "PermitRootLogin", "PasswordAuthentication",
+                          "KbdInteractiveAuthentication", "CASignatureAlgorithms"):
+                    out = out.replace(k.lower() + " ", k + " ")
         elif cmd[:1] == ["ip"]:
             out = "2: eth0    inet 192.0.2.5/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever\n"
         elif cmd[:3] == ["systemctl", "reload", "ssh"]:
@@ -37,9 +49,10 @@ class FakeSystem:
         elif cmd[:1] == ["ssh-keyscan"]:
             out = self.keyscan
         elif cmd[:2] == ["ssh-keygen", "-q"]:   # making the CA
-            f = cmd[cmd.index("-f") + 1]
+            f, how = cmd[cmd.index("-f") + 1], tuple(cmd[2:cmd.index("-N")])
+            made = next(name for name, t in pbg.KEY_TYPES.items() if t.make == how)
             pathlib.Path(f).write_text("PRIVATE\n")
-            pathlib.Path(f + ".pub").write_text(CA_PUB + " pvebreakglass-ca\n")
+            pathlib.Path(f + ".pub").write_text(KEYS[made] + " pvebreakglass-ca\n")
         elif cmd[:2] == ["ssh-keygen", "-lf"]:
             out = "256 SHA256:fingerprint pvebreakglass-ca (ED25519)\n"
         return mock.Mock(returncode=rc, stdout=out, stderr="")
@@ -79,8 +92,8 @@ class InstallTest(unittest.TestCase):
         self.assertIn(["systemctl", "reload", "ssh"], self.sys.calls)
         self.assertIn(["systemctl", "restart", pbg.UNIT], self.sys.calls)
         sshd_T = [c for c in self.sys.calls if c[:2] == ["sshd", "-T"]]
-        addrs = ["127.0.0.1", "192.0.2.1", "2001:db8::1", "192.0.2.5"]   # read before writing (could the drop-in
-        self.assertEqual([c[3].split("addr=")[1] for c in sshd_T], addrs * 2)   # widen it?), then checked after
+        addrs = ["127.0.0.1", "192.0.2.1", "2001:db8::1", "192.0.2.5"]   # does it take the CA's type, could the
+        self.assertEqual([c[3].split("addr=")[1] for c in sshd_T], addrs * 3)   # drop-in widen it, and after writing
 
     def test_second_run_changes_nothing_and_existing_ca_kept(self):
         pbg.install(self.cfg, ["--create-ca"])
@@ -132,11 +145,103 @@ class InstallTest(unittest.TestCase):
         with mock.patch.object(pbg, "_run", no_sshd):
             self.assert_rolled_back({})
 
-    def test_bad_ca_public_key_refused(self):
+    def existing_ca(self, pub):
         pathlib.Path(self.cfg.ca).write_text("PRIVATE\n")
-        pathlib.Path(self.cfg.ca + ".pub").write_text("ssh-rsa AAAAB3 pvebreakglass-ca\n")
-        with self.assertRaisesRegex(pbg.SetupError, "isn't an ed25519"):
+        pathlib.Path(self.cfg.ca + ".pub").write_text(pub + " pvebreakglass-ca\n")
+
+    def test_bad_ca_public_key_refused(self):
+        for pub in ("ssh-rsa AAAAB3", rsa_line(2048), "ssh-ed25519 " + "A" * 68, "ssh-ed25519"):
+            with self.subTest(pub=pub[:20]):
+                self.existing_ca(pub)
+                with self.assertRaisesRegex(pbg.SetupError, "isn't a public key of a type it takes"):
+                    pbg.install(self.cfg, [])
+                self.assertIsNone(self.read(f"{self.cfg.sshd_dir}/pvebreakglass-ca.pub"))
+
+    def test_an_ed25519_ca_from_before_is_kept(self):
+        """A cluster set up by an earlier release: the same files as that release wrote, and nothing reloaded."""
+        self.existing_ca(KEYS["ed25519"])
+        for p, want in pbg.sshd_files(self.cfg, KEYS["ed25519"]).items():
+            pathlib.Path(p).parent.mkdir(parents=True, exist_ok=True)
+            pathlib.Path(p).write_text(want)
+        self.assertEqual(self.read(f"{self.cfg.sshd_dir}/pvebreakglass-ca.pub"),
+                         f"{KEYS['ed25519']} pvebreakglass-ca\n")
+        for opts in ([], ["--create-ca"]):
+            pbg.install(self.cfg, opts)
+        self.assertNotIn(["systemctl", "reload", "ssh"], self.sys.calls)
+        self.assertEqual(self.read(self.cfg.ca + ".pub"), f"{KEYS['ed25519']} pvebreakglass-ca\n")
+
+    def test_the_ca_type_asked_for(self):
+        self.sys.signs = SIGNS_10_7
+        for kind in pbg.KEY_TYPES:
+            with self.subTest(kind=kind):
+                for f in (self.cfg.ca, self.cfg.ca + ".pub"):
+                    pathlib.Path(f).unlink(missing_ok=True)
+                pbg.install(self.cfg, ["--create-ca", "--ca-type", kind])
+                self.assertEqual(self.read(f"{self.cfg.sshd_dir}/pvebreakglass-ca.pub"),
+                                 KEYS[kind] + " pvebreakglass-ca\n")
+        with self.assertRaisesRegex(pbg.SetupError, "is of type mldsa87-p384, not rsa"):   # kept, but not in silence
+            pbg.install(self.cfg, ["--create-ca", "--ca-type", "rsa"])
+
+    def test_bad_install_options(self):
+        for opts in (["--ca-type", "rsa"], ["--create-ca", "--ca-type"], ["--create-ca", "--ca-type", "dsa"],
+                     ["--create-ca", "rsa"], ["--create-ca", "--ca-type", "rsa", "x"]):
+            with self.subTest(opts=opts), self.assertRaises(SystemExit):
+                pbg.install(self.cfg, opts)
+        self.assertEqual(self.sys.calls, [])
+
+    def test_a_ca_type_sshd_doesnt_take_is_refused_before_anything_is_made(self):
+        for kind, signs in (("mldsa44-ed25519", SIGNS_10_0), ("mldsa87-p384", SIGNS_10_0 + ",ssh-mldsa44-ed25519"),
+                            ("rsa", "ssh-ed25519"), ("ed25519", "none")):
+            with self.subTest(kind=kind):
+                self.sys.signs = signs
+                with self.assertRaisesRegex(pbg.SetupError, f"doesn't take certificates from a CA of type {kind}"):
+                    pbg.install(self.cfg, ["--create-ca", "--ca-type", kind])
+                self.assertFalse(pathlib.Path(self.cfg.ca).exists())
+                self.assertFalse(any(c[:2] == ["ssh-keygen", "-q"] for c in self.sys.calls))
+
+    def test_the_clusters_ca_of_a_type_this_node_doesnt_take(self):
+        """Made on a node with a newer sshd: this node's sshd files stay as they are."""
+        self.existing_ca(KEYS["mldsa44-ed25519"])
+        with self.assertRaisesRegex(pbg.SetupError, "nothing changed"):
             pbg.install(self.cfg, [])
+        for p in self.files:
+            self.assertIsNone(self.read(p), p)
+        self.assertNotIn(["systemctl", "reload", "ssh"], self.sys.calls)
+
+    def test_one_address_that_doesnt_take_it_is_enough(self):
+        real = self.sys.__call__
+
+        def fake(cmd, **kw):
+            r = real(cmd, **kw)
+            if cmd[:2] == ["sshd", "-T"] and cmd[3].endswith("addr=192.0.2.1"):
+                r.stdout = r.stdout.replace("rsa-sha2-512,", "")
+            return r
+        with mock.patch.object(pbg, "_run", fake):
+            self.assertNotIn("rsa", pbg.ca_types(self.cfg))
+            self.assertIn("ed25519", pbg.ca_types(self.cfg))
+
+    def test_sshd_t_in_mixed_case(self):
+        """OpenSSH prints PermitRootLogin for permitrootlogin from 10.4: read the same, a stricter value too."""
+        self.sys.mixed_case = True
+        self.sys.before = "no"
+        with self.assertRaisesRegex(pbg.SetupError, "PermitRootLogin is no"):
+            pbg.install(self.cfg, ["--create-ca"])
+        self.sys.before = None
+        pbg.install(self.cfg, [])
+        self.assertIn(["systemctl", "reload", "ssh"], self.sys.calls)
+
+    def test_status_names_the_types(self):
+        said = []
+        with mock.patch("builtins.print", side_effect=lambda *a, **kw: said.append(a[0])):
+            pbg.status(self.cfg)
+            pbg.install(self.cfg, ["--create-ca", "--ca-type", "ecdsa-p384"])
+            pbg.status(self.cfg)
+            with mock.patch.object(pbg, "effective", return_value=None):   # sshd -T fails: the rest is still said
+                pbg.status(self.cfg)
+        self.assertEqual([s for s in said if s.startswith("CA type: ")], ["CA type: ecdsa-p384"] * 2)
+        self.assertEqual([s for s in said if s.startswith("CA types sshd takes: ")],
+                         ["CA types sshd takes: rsa ecdsa-p384 ed25519"] * 2
+                         + ["CA types sshd takes: unknown (sshd -T failed for 127.0.0.1)"])
 
     def test_needs_the_installed_binary(self):
         with mock.patch.object(pbg, "BIN", self.tmp.name + "/missing"), \
@@ -180,6 +285,35 @@ class RootLoginTest(unittest.TestCase):
         with mock.patch.object(pbg, "_run", fake):
             pbg.install_sshd(self.cfg, CA_PUB)
         self.assertIn(["ssh-keyscan", "-T", "5", "192.0.2.5"], calls)
+
+
+SSHD = shutil.which("sshd", path="/usr/sbin:/usr/local/sbin:" + os.environ.get("PATH", ""))
+
+
+@unittest.skipUnless(SSHD and shutil.which("ssh-keygen"), "needs sshd and ssh-keygen")
+class RealSshdTest(unittest.TestCase):
+    """What the CA type check reads, from this machine's own sshd -T, with a config and a host key of its own."""
+
+    def test_ca_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf, key, real = pathlib.Path(tmp, "conf"), f"{tmp}/key", pbg._run
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+
+            def run(cmd, **kw):
+                return real([SSHD, "-T", "-f", str(conf), "-h", key, *cmd[2:]] if cmd[:2] == ["sshd", "-T"] else cmd)
+            with mock.patch.object(pbg, "_run", run), mock.patch.object(pbg, "node_addresses", return_value=[]):
+                conf.write_text("")
+                p = run(["sshd", "-T", "-C", "user=root,host=x,addr=192.0.2.1"])
+                if "privilege separation" in p.stderr:   # /run/sshd is made when sshd first starts
+                    self.skipTest(p.stderr.strip())
+                self.assertLessEqual({"rsa", "ecdsa-p384", "ed25519"}, set(pbg.ca_types(config(tmp))))
+                conf.write_text("CASignatureAlgorithms ssh-ed25519\n")
+                self.assertEqual(pbg.ca_types(config(tmp)), ["ed25519"])
+                conf.write_text("Match Address 192.0.2.0/24\n  CASignatureAlgorithms rsa-sha2-512\n")
+                self.assertEqual(pbg.ca_types(config(tmp)), ["rsa"])
+                accepted = pbg.algorithms(pbg.effective("192.0.2.1"), "pubkeyacceptedalgorithms")
+                for kind in ("rsa", "ecdsa-p384", "ed25519"):
+                    self.assertLessEqual(set(pbg.KEY_TYPES[kind].logs_in), accepted)
 
 
 if __name__ == "__main__":
