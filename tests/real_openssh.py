@@ -136,6 +136,10 @@ class RealKeys(unittest.TestCase):
             time.sleep(1)
         said = NOTICES.read_text()
         print(said, flush=True)
+        if "login as root" not in said:   # the watcher's and sshd's lines, and the watcher's place now
+            subprocess.run(["journalctl", "-q", "-o", "short-precise", "-n", "60", "--no-pager", "--show-cursor",
+                            "-u", pbg.UNIT, "-u", "ssh"], check=False)
+            subprocess.run(["cat", self.cfg.watch_cursor], check=False)
         self.assertRegex(said, rf"login as root from {NODE} with break-glass certificate pvebreakglass:ci@{NODE}:\d+")
         self.assertNotIn("signed by", said)   # which it adds for a CA other than the one installed
         log = run("journalctl", "-q", "-o", "cat", "_COMM=sshd-session")
