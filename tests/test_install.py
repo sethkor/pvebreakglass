@@ -343,6 +343,37 @@ class RotateTest(unittest.TestCase):
                 self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
                 self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS[kept] + " pvebreakglass-ca\n")
 
+    def test_the_choice_changed_elsewhere_during_a_drop(self):
+        """Another node's --sign-with, after this node's sshd was set to trust one CA only: that one is kept."""
+        real = pbg.install_sshd
+        for word, other, kept in (("new", "old", "rsa"), ("old", "new", "ed25519")):
+            with self.subTest(word=word, other=other):
+                for f in os.listdir(self.cfg.priv_dir):
+                    os.unlink(f"{self.cfg.priv_dir}/{f}")
+                for opts in (["--create-ca", "--ca-type", "ed25519"], ["--new-ca"], ["--sign-with", word]):
+                    pbg.install(self.cfg, opts)
+
+                def and_then(cfg, pubs, other=other):
+                    done = real(cfg, pubs)
+                    if other == "new":
+                        pathlib.Path(cfg.signs_with).write_text("new\n")
+                    else:
+                        os.unlink(cfg.signs_with)
+                    return done
+                with mock.patch.object(pbg, "install_sshd", and_then):
+                    pbg.install(self.cfg, ["--drop-ca"])
+                self.assertEqual((self.trusted(), self.signs()), ([kept], kept))
+                self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+                self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS[kept] + " pvebreakglass-ca\n")
+
+    def test_choosing_the_new_ca_says_the_other_nodes_werent_asked(self):
+        pbg.install(self.cfg, ["--new-ca"])
+        for word, says in (("new", True), ("old", False)):
+            said = []
+            with mock.patch("builtins.print", side_effect=lambda *a, said=said, **kw: said.append(a[0])):
+                pbg.install(self.cfg, ["--sign-with", word])
+            self.assertEqual("the others weren't asked" in "\n".join(said), says, said)
+
     def test_a_drop_whose_reload_fails_deletes_nothing(self):
         for opts in (["--new-ca"], ["--sign-with", "new"]):
             pbg.install(self.cfg, opts)

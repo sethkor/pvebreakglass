@@ -31,7 +31,10 @@ def rsa_line(bits, e=b"\x01\x00\x01"):
     return line("ssh-rsa", e, ((1 << (bits - 1)) | 1).to_bytes(bits // 8 + 1, "big"))
 
 
-POINT = b"\x04" + b"\x01" * 96   # an uncompressed P-384 point's shape
+# P-384's own base point (NIST SP 800-186), uncompressed: a point known to be on the curve
+POINT = b"\x04" + bytes.fromhex(
+    "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"
+    "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
 # A key of each type, made here in OpenSSH's layout (sshkey.c; for the hybrids ssh-mldsa-eddsa.c and ssh-mldsa-ecdsa.c
 # of 10.7p2): the right shape, not real keys. test_signer checks the layout against ssh-keygen's own keys, for the types
 # the machine's OpenSSH has

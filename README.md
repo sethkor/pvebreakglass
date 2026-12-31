@@ -618,8 +618,8 @@ time only while its certificate lasts.
 (`CASignatureAlgorithms`, from each address it checks) before it makes a CA or trusts one, and changes nothing if the
 CA's type isn't among them. sshd wouldn't only refuse that CA's certificates: a line of a type it doesn't know can
 stop it reading the lines after it. `sign` asks the signing node's sshd the same about a throwaway key that isn't
-Ed25519 (`PubkeyAcceptedAlgorithms`), and has `ssh-keygen` read the key, before it spends the code; it can't ask the
-other nodes, so keep them on one OpenSSH release.
+Ed25519 (`PubkeyAcceptedAlgorithms`) before it spends the code. That question names the client's address, never its
+key. It can't ask the other nodes, so keep them on one OpenSSH release.
 
 ### Node commands
 
@@ -787,8 +787,9 @@ the old CA only.
 4. **Trust both on every node:** `pvebreakglass install` on every other node. Then `pvebreakglass status` on each must
    say `sshd trust: this CA and the second`, with the same two fingerprints everywhere. Don't go on while a node is
    missing: once the new CA signs, that node takes no new certificate.
-5. **Sign with the new one**, on one node: `pvebreakglass install --sign-with new`. It counts for every node at once.
-   `--sign-with old` goes back.
+5. **Sign with the new one**, on one node: `pvebreakglass install --sign-with new`. It counts for every node at once,
+   but it asks only its own node's sshd whether it trusts the new CA: no node can read another's sshd files, so step 4's
+   check is yours to make, and the command says so. `--sign-with old` goes back.
 6. **Prove it on every node:** `bg.sh stop`, `bg.sh sign`, then `bg.sh run <node> true` for each node. sshd's line for
    the login ends with the new CA's fingerprint.
 7. **Drop the old one:** `pvebreakglass install --drop-ca` on one node, which deletes the CA that doesn't sign, then
@@ -862,10 +863,10 @@ quorum, use `bg.sh`, or a node's own console with root's password.
 ### What is checked, in order
 
 1. **Shape:** a 6-digit code and a public key of one of the [types it takes](#key-types), nothing else. The key is
-   decoded: the type inside must be the one named, every field the length that type has, with nothing after them, and
-   an RSA key must have at least 3072 bits. For a type other than Ed25519, this node's sshd must accept its
-   certificates, and its `ssh-keygen` must be able to read the key, which catches a point that isn't on the curve (both
-   checked after step 2).
+   decoded: the type inside must be the one named, every field the length that type has, with nothing after them. An
+   RSA key must have at least 3072 bits, and a P-384 point must be on the curve. The signer checks all this itself:
+   OpenSSH doesn't read the key until the code is accepted. For a type other than Ed25519, this node's sshd must accept
+   its certificates (checked after step 2).
 2. **Address:** the client's address (the SSH connection's, or a relay's `by=`) must be inside `CLIENT_NETS`. `ping`
    checks this too, so a client finds out before it spends a code.
 3. **Lockout:** with `MAX_FAILS` wrong codes in the last `FAIL_WINDOW` seconds, everything is refused, a correct

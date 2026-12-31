@@ -53,6 +53,7 @@ script=$here/bin/pvebreakglass
 [[ -f $script ]] || die "no $script: run setup.sh from the unpacked release or a clone"
 pbg=/usr/local/sbin/pvebreakglass
 version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$script")
+default_ca_type=$(sed -n 's/^CA_TYPE = "\([^"]*\)".*/\1/p' "$script")
 
 domain="" config="" webhook="" key="" as=client from="" identity="" create=0 ca_type="" yes=0 nodes=()
 while (( $# )); do
@@ -216,7 +217,7 @@ for i in "${!nodes[@]}"; do
   if (( create )) && grep -q '^Second CA: ' <<< "$out"; then   # install would refuse, but only after step 2's changes
     echo "$n: a second CA is there, from a rotation that wasn't finished (README, Rotate the CA)"; fail=1; continue
   fi
-  if (( create )); then want=${ca_type:-rsa}; else want=$(sed -nE 's/^(Second )?CA type: //p' <<< "$out"); fi
+  if (( create )); then want=${ca_type:-$default_ca_type}; else want=$(sed -nE 's/^(Second )?CA type: //p' <<< "$out"); fi
   bad=""
   while read -r w; do   # two while the CA is being rotated
     [[ -z $w || " $takes " == *" $w "* ]] || bad=$w
@@ -249,7 +250,7 @@ if [[ -n $key ]]; then
   echo "- ping every node with $key's key, and stop before pvebreakglass install if one fails"
 fi
 if (( create )); then
-  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA, type ${ca_type:-rsa})"
+  echo "- ${nodes[0]}: pvebreakglass install --create-ca (creates the cluster's CA, type ${ca_type:-$default_ca_type})"
   (( ${#nodes[@]} == 1 )) || echo "- ${nodes[*]:1}: pvebreakglass install"
 else
   echo "- ${nodes[*]}: pvebreakglass install (the cluster's CA: $ca0)"
