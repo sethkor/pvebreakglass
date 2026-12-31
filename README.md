@@ -603,7 +603,7 @@ source. If a real key differs, it's refused safely: `install` removes the CA it 
 > **After December 31, 2032:** quantum-vulnerable public-key algorithms are planned to be generally disallowed.
 
 That page dates from December 2026 and is newer than the draft of NIST IR 8547 (November 2024), whose later dates (2030
-and 2035) it brings forward. So RSA and P-384 are stopgaps, and Ed25519 is the first to go.
+and 2035) it brings forward. NIST can change the page after that reading: check it before you plan by these dates. So RSA and P-384 are stopgaps, and Ed25519 is the first to go.
 
 The two ML-DSA types are hybrids: a signature holds only if both halves do, so they stand as long as either half
 does. The CA matters most, since it has no expiry and signs root's certificates; a throwaway key is worth an attacker's
@@ -912,8 +912,10 @@ How the code on main behaves today:
 - **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
 - **Two CAs during an overlap are two keys to root.** Both are trusted on every node, so sshd is only as strong as the
   weaker: moving to a hybrid CA gains nothing until the old one is dropped on every node. Nothing ends an overlap by
-  itself, but every announcement of a certificate says that two CAs are trusted, so a rotation left half done doesn't go
-  unnoticed. `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no
+  itself, but until `--drop-ca` every announcement of a certificate says that two CAs are trusted. That reminder ends for
+  the whole cluster with `--drop-ca` on the first node, while every other node trusts the old CA until its own `install`:
+  its key is deleted by then, so only a copy taken earlier could still sign. On a node that was missed, `status` says
+  `sshd trust: a DIFFERENT key (run install)`, so check each one ([step 7](#with-an-overlap)). `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no
   first one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed).
 - **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
   release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless

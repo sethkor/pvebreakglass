@@ -1220,8 +1220,9 @@ def install(cfg, opts):
         write_private(cfg.signs_with, "new\n")
         # no node can read another's sshd files, so the check before this step is the admin's (README, With an overlap)
         print("The new CA signs now, for every node. This node's sshd trusts it; the others weren't asked. A node "
-              "whose `pvebreakglass status` doesn't say `sshd trust: this CA and the second` refuses new certificates: run "
-              "`pvebreakglass install` there, or `pvebreakglass install --sign-with old` here to go back")
+              "whose `pvebreakglass status` doesn't say `sshd trust: this CA and the second` refuses new "
+              "certificates: run `pvebreakglass install` there, or `pvebreakglass install --sign-with old` "
+              "here to go back")
     elif what == "--sign-with":
         unlink(cfg.signs_with)
     elif what == "--drop-ca":
