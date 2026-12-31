@@ -96,6 +96,7 @@ KEY_TYPES = {
 KEY_WORDS = {t.word: name for name, t in KEY_TYPES.items()}
 CA_TYPE = "rsa"            # what --create-ca makes without --ca-type
 RSA_BITS = (3072, 16384)   # an RSA key's size: the least taken here, and the most OpenSSH takes
+KEY_B64 = 4096             # characters: the longest key of these types (mldsa87-p384) has 3624 in base64
 
 # Every setting, with its default. CLIENT_NETS has none on purpose: which networks may ask is the site's decision.
 DEFAULTS = {
@@ -251,11 +252,13 @@ def key_type(word, b64):
     exactly one of those: that type inside too, every field its right length, nothing after them, the base64 written
     the one usual way. RSA: RSA_BITS, and the exponent 65537, which is what ssh-keygen makes."""
     name = KEY_WORDS.get(word)
+    if not name or len(b64) > KEY_B64:   # a client's word can be as long as sshd lets a command be
+        return None
     try:
         blob = base64.b64decode(b64, validate=True)
     except ValueError:
         return None
-    if not name or base64.b64encode(blob).decode() != b64:
+    if base64.b64encode(blob).decode() != b64:
         return None
     fields = []
     while blob:   # each field: its length in 4 bytes, then that many

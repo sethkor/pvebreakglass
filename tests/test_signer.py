@@ -717,6 +717,13 @@ class KeyTypeTest(unittest.TestCase):
                         "AAAA", "A", "é" + b64[1:]):
                 with self.subTest(kind=kind, bad=bad[-12:]):
                     self.assertIsNone(pbg.key_type(word, bad))
+        # a long word is refused by its length, before it's decoded, and masked without that work either
+        long = base64.b64encode(b"\0" * 180_000).decode()
+        with mock.patch.object(pbg.base64, "b64decode", side_effect=AssertionError("decoded")):
+            for word in pbg.KEY_WORDS:
+                self.assertIsNone(pbg.key_type(word, long))
+            self.assertEqual(pbg.masked(long), long)   # no digits in it to mask
+        self.assertLess(max(len(pub.split()[1]) for pub in (*KEYS.values(), rsa_line(16384))), pbg.KEY_B64)
         # base64 whose last character has bits over: it decodes to the same key, and only one way of writing it counts
         word, b64 = KEYS["mldsa87-p384"].split()
         self.assertTrue(b64.endswith("E="), b64[-4:])
