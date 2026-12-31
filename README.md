@@ -697,9 +697,10 @@ runs `sshd -t`, reads sshd's effective settings for root (`sshd -T`) from loopba
 network and each of the node's IPv4 addresses (so `Match Address` blocks for those count), reloads sshd and checks it
 still answers. On any failure it puts the previous files back and reloads again. The login watcher's place in the
 journal, which a first `install` saves before any of this, stays even then: a login made while sshd trusted the CA for
-a moment is announced once the watcher runs. A reload keeps existing sessions, and root's `authorized_keys` is never
-touched, so normal key logins keep working whatever happens. Running `install` again is safe; it changes only what
-differs.
+a moment is announced once the watcher runs. (On an upgrade from before 0.5.0 that fails and is run again later, logins
+the old watcher announced in between are announced a second time.) A reload keeps existing sessions, and root's
+`authorized_keys` is never touched, so normal key logins keep working whatever happens. Running `install` again is safe;
+it changes only what differs.
 
 ## Removing it
 
