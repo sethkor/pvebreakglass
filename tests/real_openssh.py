@@ -1,5 +1,6 @@
 """The ML-DSA key types with real keys: pvebreakglass set up on this machine as on a node, a real CA and a real
-throwaway key of each type, a certificate asked for with client/bg.sh, and a root login with it.
+throwaway key of each type, a certificate asked for with client/bg.sh, and a root login with it. Also, with
+the real systemd, that `install` starts a login watcher systemd has given up on.
 
 Not one of the unit tests (its name keeps `unittest discover` from finding it): it needs root, systemd and an OpenSSH
 that has both types (10.7) as the machine's own, and it replaces the machine's sshd settings and root's
@@ -151,6 +152,16 @@ class RealKeys(unittest.TestCase):
 
     def test_mldsa44_ed25519(self):
         self.sign_and_log_in("mldsa44-ed25519", "MLDSA44-ED25519")
+
+    def test_install_starts_a_watcher_past_its_start_limit(self):
+        """systemd refuses a sixth start within 10 s and leaves the unit failed, as many installs in a row would."""
+        run(pbg.BIN, "install", "--create-ca")
+        for _ in range(10):
+            if subprocess.run(["systemctl", "restart", pbg.UNIT], check=False).returncode != 0:
+                break
+        self.assertIn("Result=start-limit-hit", run("systemctl", "show", "-p", "Result", pbg.UNIT))
+        run(pbg.BIN, "install")
+        self.assertEqual(run("systemctl", "is-active", pbg.UNIT), "active\n")
 
 
 if __name__ == "__main__":
