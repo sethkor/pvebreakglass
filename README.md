@@ -581,7 +581,9 @@ accepts. For the other two, pvebreakglass takes these types and no others. The n
 | `mldsa44-ed25519` | ML-DSA-44 and Ed25519 together | `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert` | 10.6; as a CA 10.6p2 |
 | `mldsa87-p384` | ML-DSA-87 and ECDSA P-384 together | `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert` | 10.7 |
 
-Proxmox VE 9 is built on Debian 13, whose OpenSSH is 10.0: it takes the first three.
+Proxmox VE 9 is built on Debian 13, whose OpenSSH is 10.0: it takes the first three. Some OpenSSH releases before 10.6
+make an experimental form of `mldsa44-ed25519`, named `ssh-mldsa44-ed25519@openssh.com`. It isn't the same type:
+`install`, `sign` and `bg.sh` refuse it.
 
 **Which to choose.** NIST's [transition plans](https://csrc.nist.gov/projects/crypto-transitions) retire Ed25519 and
 P-256 first, then RSA and P-384, since a large enough quantum computer breaks them all. So RSA and P-384 are stopgaps.
