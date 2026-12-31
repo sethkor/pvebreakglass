@@ -1047,6 +1047,8 @@ first.
     older node refuses the key, though without spending the code.
   - **`install` works with OpenSSH 10.4 and later**, whose `sshd -T` prints setting names in mixed case. Older releases
     fail their check there and put sshd's files back.
+  - **A login during a node's first `install`, or just after it, is announced.** Before, one made until about a second
+    after it could be missed.
   - **`status` has two more lines**, `CA type` and `CA types sshd takes`, and during a rotation the second CA's.
   - **Don't go back to an older release during a rotation**: its `install` trusts, and its `sign` uses, only the CA in
     `ca`, which is the old one until `--drop-ca`.
@@ -1068,8 +1070,8 @@ first.
   - **A node that can't save its state refuses every code**, right or wrong, with the same message.
   - **The login watcher picks up where it stopped**, so a login during a restart or reboot is announced late, with
     its time. The first start after this upgrade has no saved position: a login made during that one restart is still
-    missed. After going back to 0.4.0, delete `/var/lib/pvebreakglass/watch-cursor` on each node, or a later upgrade
-    announces every login since.
+    missed, unless you upgrade straight to 0.7.0 or later. After going back to 0.4.0, delete
+    `/var/lib/pvebreakglass/watch-cursor` on each node, or a later upgrade announces every login since.
   - **A right code clears the wrong codes on every node**, not only on the one that took it.
   - **`bg.sh sign` without a code asks for it**, or reads it from stdin, which keeps it out of the client's process
     list until it's sent. `bg.sh sign 123456` still works. A session that outlives a suspend is closed within 15 s of

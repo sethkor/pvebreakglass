@@ -1236,11 +1236,25 @@ def install_cas(cfg, what, word):
     return list(dict.fromkeys(pubs))
 
 
+def save_first_position(cfg):
+    """Where the login watcher starts on a node where it has never run: the journal's end now, before sshd trusts the
+    CA. The watcher would take the end as it is when it gets there, and never announce a login made before that. A
+    failure is only logged: the watcher then does that itself, and install must still get as far as starting it."""
+    if os.path.exists(cfg.watch_cursor):
+        return
+    r = Run(cfg, "install")
+    try:
+        watch_from(r)
+    except (OSError, subprocess.SubprocessError) as e:
+        r.log(syslog.LOG_WARNING, f"no position saved for the login watcher ({type(e).__name__}: {e})")
+
+
 def install(cfg, opts):
     what, word = install_options(opts)
     if not os.path.exists(BIN):
         raise SetupError(f"copy bin/pvebreakglass to {BIN} first (the unit and the forced command run it there)")
     ca_pubs = install_cas(cfg, what, word)
+    save_first_position(cfg)
     done = install_sshd(cfg, ca_pubs)
     if what == "--sign-with" and word == "new":
         write_private(cfg.signs_with, "new\n")

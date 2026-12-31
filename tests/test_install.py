@@ -1,6 +1,7 @@
 """install: the CA, the sshd files with their checks and roll-back, the watcher unit. No real sshd or systemd: _run
 is replaced by a fake that answers like them."""
 
+import json
 import os
 import pathlib
 import shutil
@@ -24,10 +25,15 @@ class FakeSystem:
         self.sshd_t_rc, self.reload_rc, self.keyscan, self.override = 0, 0, "127.0.0.1 ssh-ed25519 AAAA\n", None
         self.before = None   # PermitRootLogin while the key-only drop-in isn't there yet
         self.signs, self.mixed_case = SIGNS_10_0, False
+        self.journal_end = "s=1;i=5"   # the last line's position, None for an empty journal, or what journalctl raises
+        self.positions = []   # the watcher's saved one at each reload of sshd and restart of the watcher
 
     def __call__(self, cmd, **kw):
         self.calls.append(cmd)
         out, rc = "", 0
+        if cmd in (["systemctl", "reload", "ssh"], ["systemctl", "restart", pbg.UNIT]):
+            f = pathlib.Path(self.cfg.watch_cursor)
+            self.positions.append((cmd[1], f.read_text().strip() if f.exists() else None))
         if cmd[:2] == ["sshd", "-t"]:
             rc = self.sshd_t_rc
         elif cmd[:2] == ["sshd", "-T"]:
@@ -46,6 +52,10 @@ class FakeSystem:
             out = "2: eth0    inet 192.0.2.5/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever\n"
         elif cmd[:3] == ["systemctl", "reload", "ssh"]:
             rc = self.reload_rc
+        elif cmd[:1] == ["journalctl"] and isinstance(self.journal_end, Exception):
+            raise self.journal_end
+        elif cmd[:1] == ["journalctl"] and self.journal_end:
+            out = json.dumps({"__CURSOR": self.journal_end, "MESSAGE": "the last line"}) + "\n"
         elif cmd[:1] == ["ssh-keyscan"]:
             out = self.keyscan
         elif cmd[:2] == ["ssh-keygen", "-q"]:   # making the CA
@@ -103,6 +113,25 @@ class InstallTest(unittest.TestCase):
         pbg.install(self.cfg, ["--create-ca"])
         self.assertNotIn(["systemctl", "reload", "ssh"], self.sys.calls)
         self.assertFalse(any(c[:2] == ["ssh-keygen", "-q"] for c in self.sys.calls))
+
+    def test_the_watcher_starts_from_before_sshd_trusted_the_ca(self):
+        """So a login during or just after a first install is announced. A position it saved itself is left alone."""
+        pbg.install(self.cfg, ["--create-ca"])
+        self.assertEqual(self.sys.positions, [("reload", "s=1;i=5"), ("restart", "s=1;i=5")])
+        self.sys.positions.clear()
+        pbg.save_cursor(pbg.Run(self.cfg), "s=1;i=7")   # the watcher, at a login it announced
+        self.sys.journal_end = "s=1;i=9"
+        pbg.install(self.cfg, [])
+        self.assertEqual(self.sys.positions, [("restart", "s=1;i=7")])
+
+    def test_no_position_to_save_doesnt_stop_install(self):
+        """An empty journal, no journalctl, or a slow one: the watcher is started all the same, and looks itself."""
+        for end in (None, FileNotFoundError("journalctl"), subprocess.TimeoutExpired("journalctl", 60)):
+            with self.subTest(end=end):
+                self.sys.journal_end = end
+                self.sys.positions.clear()
+                pbg.install(self.cfg, ["--create-ca"])
+                self.assertEqual(self.sys.positions[-1], ("restart", None))
 
     def test_key_only_off_removes_the_drop_in(self):
         pbg.install(self.cfg, ["--create-ca"])
