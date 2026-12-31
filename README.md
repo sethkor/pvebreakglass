@@ -1089,8 +1089,8 @@ shows the new version. Keep the nodes on the same release. Anything else a relea
 first.
 
 - **0.8.0:** `bg.sh` makes a P-384 throwaway key by default, not an Ed25519 one ([Key types](#key-types) says why).
-  Tested on a real cluster ([Tested with](#tested-with)). Nodes on 0.7.0 work with it as they are; upgrading them brings
-  one fix, the first below. What's different, and what to do:
+  That was tested on a real cluster, the `install` fix below in CI only ([Tested with](#tested-with)). Nodes on 0.7.0
+  work with it as they are; upgrading them brings that one fix. What's different, and what to do:
   - **`install` starts the login watcher however often it's run.** A sixth `install` on a node within 10 seconds used to
     fail and leave the watcher stopped, so logins there weren't announced until the next `install`.
   - **Upgrade every node to 0.7.0 or later before the client.** An older node refuses a P-384 key, though without
