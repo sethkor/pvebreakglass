@@ -585,8 +585,9 @@ Proxmox VE 9 is built on Debian 13, whose OpenSSH is 10.0: it takes the first th
 make an experimental form of `mldsa44-ed25519`, named `ssh-mldsa44-ed25519@openssh.com`. It isn't the same type:
 `install`, `sign` and `bg.sh` refuse it.
 
-**Which to choose.** NIST's [transition plans](https://csrc.nist.gov/projects/crypto-transitions) retire Ed25519 and
-P-256 first, then RSA and P-384, since a large enough quantum computer breaks them all. So RSA and P-384 are stopgaps.
+**Which to choose.** NIST's [transition timeline](https://csrc.nist.gov/projects/crypto-transitions) (as read on
+31 December 2026) has Ed25519 and P-256 deprecated now and disallowed after 2027, RSA and P-384 deprecated after 2028, and
+all of them disallowed after 2032: a large enough quantum computer breaks every one. So RSA and P-384 are stopgaps.
 The two ML-DSA types are hybrids: a signature holds only if both halves do, so they stand as long as either half
 does. The CA matters most, since it has no expiry and signs root's certificates; a throwaway key is worth an attacker's
 time only while its certificate lasts.
