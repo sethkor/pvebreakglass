@@ -214,6 +214,9 @@ for i in "${!nodes[@]}"; do
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
   takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
   if (( create )); then want=${ca_type:-rsa}; else want=$(sed -n 's/^CA type: //p' <<< "$out"); fi
+  if [[ $want == "not one it takes" ]]; then
+    echo "$n: the cluster's CA public key isn't of a type pvebreakglass $version takes (README, Key types)"; fail=1; continue
+  fi
   if [[ -n $want && " $takes " != *" $want "* ]]; then
     echo "$n: its sshd doesn't take a CA of type $want (it takes: ${takes:-?})"; fail=1; continue
   fi

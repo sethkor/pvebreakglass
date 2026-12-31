@@ -743,7 +743,10 @@ There's no revocation list: rotating the CA is the only way to kill a certificat
 node that held `/etc/pve/priv` leaves the cluster or is reinstalled, on suspected compromise, or if the CA file is
 lost. Needs quorum.
 
-1. On one node:
+1. If the new CA is to be of another type than `rsa`, check first that `pvebreakglass status` on **every** node lists
+   that type in `CA types sshd takes`: `install` asks only its own node's sshd, and a node that refuses the new CA is
+   left trusting only the old one, which no longer signs.
+2. On one node:
 
    ```sh
    cd /etc/pve/priv/pvebreakglass && mv ca ca.old && mv ca.pub ca.pub.old
@@ -752,9 +755,9 @@ lost. Needs quorum.
 
    If it refuses the type, nothing was made: give one the node takes, or move the two files back.
 
-2. On every other node: `pvebreakglass install`. A node that's down keeps trusting the old CA until you do this on
+3. On every other node: `pvebreakglass install`. A node that's down keeps trusting the old CA until you do this on
    it.
-3. Check `pvebreakglass status` shows the same CA fingerprint on every node, then delete `ca.old` and `ca.pub.old`.
+4. Check `pvebreakglass status` shows the same CA fingerprint on every node, then delete `ca.old` and `ca.pub.old`.
 
 ### Re-enrol (a lost phone, a leaked secret, someone leaving)
 
@@ -917,6 +920,8 @@ use another type.
 - The certificate has expired (`bg.sh status`), or the CA was rotated since.
 - The node isn't set up, or trusts another CA: `pvebreakglass status` on it.
 - That node's sshd doesn't accept `BG_KEY_TYPE`'s type: `sign` asks only the node that signs. Use another type.
+- An RSA CA or throwaway key is smaller than that node's `RequiredRSASize`, if its sshd config raises that above the
+  4096 bits made here. Neither `install` nor `sign` checks it.
 - Root may not log in by key on that node (`PermitRootLogin`): run `pvebreakglass install` again, which checks.
 
 **"couldn't log in to node1 as root" with a host-key error.** The root connections don't use your ssh config, so

@@ -331,6 +331,9 @@ class Setup(unittest.TestCase):
                            FAKE_TAKES_n1="rsa mldsa87-p384")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("n2: its sshd doesn't take a CA of type mldsa87-p384", r.stdout)
+        r = self.run_setup("n1", "n2", FAKE_HAS_CONFIG="n1,n2", FAKE_CA_TYPE="not one it takes")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("n1: the cluster's CA public key isn't of a type", r.stdout)
         self.assertEqual(self.changes(), [])
 
     def test_identity_for_a_cluster_already_set_up(self):

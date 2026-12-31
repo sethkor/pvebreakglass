@@ -923,12 +923,9 @@ def ensure_ca(cfg, create, kind=None):
         if _run(["ssh-keygen", "-q", *make, "-N", "", "-C", CA_COMMENT, "-f", ca]).returncode != 0:
             raise SetupError("ssh-keygen couldn't make the CA")
         print(f"new SSH CA created in {ca}")
-    pub = " ".join((_read(ca + ".pub") or "").split()[:2])
+    pub, missing = " ".join((_read(ca + ".pub") or "").split()[:2]), False
     if not pub:
-        p = _run(["ssh-keygen", "-y", "-f", ca])
-        pub = " ".join(p.stdout.split()[:2])
-        if p.returncode == 0 and ca_kind(pub):
-            write_private(ca + ".pub", f"{pub} {CA_COMMENT}\n")
+        pub, missing = " ".join(_run(["ssh-keygen", "-y", "-f", ca]).stdout.split()[:2]), True
     found = ca_kind(pub)
     if not found:
         raise SetupError(f"{ca}.pub isn't a public key of a type it takes ({', '.join(KEY_TYPES)}; RSA of at least "
@@ -938,6 +935,8 @@ def ensure_ca(cfg, create, kind=None):
                          "replaces it)")
     if not made:
         check_ca_type(cfg, found)
+    if missing:
+        write_private(ca + ".pub", f"{pub} {CA_COMMENT}\n")
     return pub
 
 
