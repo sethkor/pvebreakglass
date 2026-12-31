@@ -19,7 +19,7 @@ to check one.
 
 **Contents:** [Terms](#terms-used-here) · [How it works](#how-it-works) · [Install](#install) ·
 [Quick start](#quick-start) · [Manual setup](#manual-setup) ·
-[Using the client](#using-the-client) · [Configuration](#configuration) ·
+[Using the client](#using-the-client) · [Configuration](#configuration) · [Key types](#key-types) ·
 [What install changes](#what-install-changes-on-a-node) · [Removing it](#removing-it) ·
 [Notifications and audit](#notifications-and-audit) · [Operations](#operations) · [Security model](#security-model) ·
 [Troubleshooting](#troubleshooting) · [Upgrading](#upgrading) · [Tested with](#tested-with) ·
@@ -167,8 +167,10 @@ by root only):
 On the client, make a key used **only** for asking for certificates, never the one you log in with:
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.ssh/pvebreakglass -C alice-break-glass
+ssh-keygen -t ecdsa -b 384 -f ~/.ssh/pvebreakglass -C alice-break-glass
 ```
+
+(`-t rsa -b 4096` if your key manager holds no ECDSA keys; [Key types](#key-types) says why not Ed25519.)
 
 If it has a passphrase, load it into `ssh-agent` (`ssh-add ~/.ssh/pvebreakglass`): `bg.sh` runs ssh in batch mode,
 which can't prompt.
@@ -190,7 +192,8 @@ which can't prompt.
   asks before changing anything (`--yes` doesn't ask). One cluster per run; a standalone node gets a run of its own.
 - `--create-ca` creates the cluster's CA on the first node, as in [Manual setup, step 3](#3-set-up-the-nodes). It's
   refused if the cluster has a CA already, and a cluster without one is refused unless you give it, so a second CA
-  can't appear by accident.
+  can't appear by accident. The CA is an RSA key unless you add `--ca-type` ([Key types](#key-types)); a type that
+  any node's sshd wouldn't take is refused before anything is changed.
 - It installs the script, the config and the webhook file on every node, runs `pvebreakglass install` on every node,
   and checks they all have the same CA and config, sshd trusting it and the login watcher running.
 - With `--key`: it adds the key's forced-command line to root's `authorized_keys` (what it says is in
@@ -337,7 +340,9 @@ On **one** node, once per cluster:
 pvebreakglass install --create-ca
 ```
 
-This creates the CA in `/etc/pve/priv/pvebreakglass`, then sets the node up. On **every other** node:
+This creates the CA in `/etc/pve/priv/pvebreakglass`, then sets the node up. The CA is an RSA key of 4096 bits; add
+`--ca-type <type>` for another ([Key types](#key-types)), which every node's sshd must take: `pvebreakglass status`
+on each lists those it does. On **every other** node:
 
 ```sh
 pvebreakglass install
@@ -356,13 +361,15 @@ replaced).
 On the client, make a key used **only** for asking for certificates, never the one you log in with:
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.ssh/pvebreakglass -C alice-break-glass
+ssh-keygen -t ecdsa -b 384 -f ~/.ssh/pvebreakglass -C alice-break-glass
 ```
+
+(`-t rsa -b 4096` if your key manager holds no ECDSA keys; [Key types](#key-types) says why not Ed25519.)
 
 On one node, add a line for it to root's `authorized_keys`:
 
 ```
-restrict,from="192.0.2.10",command="/usr/local/sbin/pvebreakglass sign --as alice" ssh-ed25519 AAAA... alice-break-glass
+restrict,from="192.0.2.10",command="/usr/local/sbin/pvebreakglass sign --as alice" ecdsa-sha2-nistp384 AAAA... alice-break-glass
 ```
 
 - `restrict` turns off forwarding and terminals for this key; `command=` is the forced command.
@@ -507,6 +514,7 @@ file is read, never sourced; a setting already in the environment wins.
 | `BG_DOMAIN` | none | Appended to each node's name: `node1` becomes `root@node1.example.org` |
 | `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
 | `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
+| `BG_KEY_TYPE` | `ed25519` | The throwaway key's type: `ed25519`, `rsa` (4096 bits), `ecdsa-p384`, `mldsa44-ed25519` or `mldsa87-p384` ([Key types](#key-types) says what each needs) |
 | `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`; with a session `$TMPDIR/pbg-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 bytes, and short enough for `<BG_DIR>/<node>` plus 17 to fit a socket path (103 bytes on macOS, 107 on Linux), which `run` checks |
 | `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` if set, else none | An agent session's ID; not needed by hand; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR`; set and empty, no session (environment only) |
 | `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
@@ -518,16 +526,18 @@ Instead of a key per client in root's `authorized_keys`, a host you already trus
 Its key's line uses `--relay` instead of `--as`:
 
 ```
-restrict,from="198.51.100.5",command="/usr/local/sbin/pvebreakglass sign --relay" ssh-ed25519 AAAA... relay
+restrict,from="198.51.100.5",command="/usr/local/sbin/pvebreakglass sign --relay" ecdsa-sha2-nistp384 AAAA... relay
 ```
 
-The relay runs `ssh root@<node> "by=<name>@<client address> sign <code> ssh-ed25519 <key>"` and passes the
-certificate back; on the client, `BG_SIGN_VIA=<relay>` makes `bg.sh` run `ssh <relay> sign <code> ssh-ed25519 <key>`
-instead of asking a node. The node trusts `by=` as given (the relay saw the client's real address), so a relay key
-must be pinned to the relay with `from=`, and `by=` is refused from any key without `--relay`. The certificate is
-still tied to the client's address, and the client still logs in to the nodes directly. This repo doesn't ship a
-relay: it's a few lines of forced command on the relay host. What a taken-over relay could do is in the
-[threat model](#threat-model).
+The relay runs `ssh root@<node> "by=<name>@<client address> sign <code> <key type> <key>"` and passes the
+certificate back; on the client, `BG_SIGN_VIA=<relay>` makes `bg.sh` run `ssh <relay> sign <code> <key type> <key>`
+instead of asking a node. The key type is the one in the client's public key (`ssh-ed25519`, unless the client sets
+`BG_KEY_TYPE`): a relay that only passes on `ssh-ed25519` needs changing before its clients use another.
+
+The node trusts `by=` as given (the relay saw the client's real address), so a relay key must be pinned to the relay
+with `from=`, and `by=` is refused from any key without `--relay`. The certificate is still tied to the client's
+address, and the client still logs in to the nodes directly. This repo doesn't ship a relay: it's a few lines of forced
+command on the relay host. What a taken-over relay could do is in the [threat model](#threat-model).
 
 ## Configuration
 
@@ -556,10 +566,66 @@ reads `/etc/pvebreakglass/config`, so nothing a client sends can change it.
 
 With neither notification set, events are only logged.
 
+### Key types
+
+There are three keys: the cluster's **CA**, the **throwaway key** `bg.sh` makes for each certificate, and the
+**client key** in root's `authorized_keys`, which only asks. The last is an ordinary SSH key of any type your sshd
+accepts. For the other two, pvebreakglass takes these types and no others. The names in the first column are the ones
+`ssh-keygen -t` uses for the ML-DSA types; in a key, OpenSSH puts `ssh-` before them:
+
+| Type (`--ca-type`, `BG_KEY_TYPE`) | Key | OpenSSH's name in a public key, then in a certificate | OpenSSH needed |
+|---|---|---|---|
+| `rsa` | RSA; made with 4096 bits, taken from 3072 up | `ssh-rsa`, `ssh-rsa-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
+| `ecdsa-p384` | ECDSA on P-384 | `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp384-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
+| `ed25519` | Ed25519 | `ssh-ed25519`, `ssh-ed25519-cert-v01@openssh.com` | Any that Proxmox VE 8 or 9 ships |
+| `mldsa44-ed25519` | ML-DSA-44 and Ed25519 together | `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert` | 10.6; as a CA 10.6p2 |
+| `mldsa87-p384` | ML-DSA-87 and ECDSA P-384 together | `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert` | 10.7. **Untested against a real key** until a machine with 10.7 is available |
+
+Proxmox VE 9 is built on Debian 13, whose OpenSSH is 10.0: it takes the first three. Some OpenSSH releases before 10.6
+make an experimental form of `mldsa44-ed25519`, named `ssh-mldsa44-ed25519@openssh.com`. It isn't the same type:
+`install`, `sign` and `bg.sh` refuse it.
+
+What pvebreakglass knows of `mldsa87-p384` (its names, and the layout it checks a key against) comes from OpenSSH 10.7's
+source. If a real key differs, it's refused safely: `install` removes the CA it just made and changes nothing else, and
+`sign` refuses before the code is spent.
+
+**Which to choose.** NIST's [Cryptographic Transitions page](https://csrc.nist.gov/projects/crypto-transitions), read on
+31 December 2026, says:
+
+> **Now:** elliptic-curve cryptography on curves smaller than 384 bits, including P-256 and Ed25519, is deprecated. NIST
+> recommends migrating off these curves now. [...]
+>
+> **After December 31, 2027:** those elliptic curves are disallowed. [...]
+>
+> **After December 31, 2028:** other quantum-vulnerable public-key algorithms, such as RSA and elliptic-curve
+> cryptography on P-384 and larger curves, are deprecated.
+>
+> **After December 31, 2032:** quantum-vulnerable public-key algorithms are planned to be generally disallowed.
+
+That page dates from December 2026 and is newer than the draft of NIST IR 8547 (November 2024), whose later dates (2030
+and 2035) it brings forward. So RSA and P-384 are stopgaps, and Ed25519 is the first to go.
+
+The two ML-DSA types are hybrids: a signature holds only if both halves do, so they stand as long as either half
+does. The CA matters most, since it has no expiry and signs root's certificates; a throwaway key is worth an attacker's
+time only while its certificate lasts.
+
+- **CA:** `install --create-ca` makes `rsa`, or the `--ca-type` you give. `mldsa87-p384` or `mldsa44-ed25519` is
+  better once every node's sshd takes it. A cluster's CA is never changed by an upgrade; replacing it is [Rotate the
+  CA](#rotate-the-ca).
+- **Throwaway key:** `BG_KEY_TYPE` on the client. Upgrade every node (and a relay) before setting it.
+
+**What refuses a type that won't work.** `install` asks this node's sshd which CA signatures it accepts for root
+(`CASignatureAlgorithms`, from each address it checks) before it makes a CA or trusts one, and changes nothing if the
+CA's type isn't among them. sshd wouldn't only refuse that CA's certificates: a line of a type it doesn't know can
+stop it reading the lines after it. `sign` asks the signing node's sshd the same about a throwaway key that isn't
+Ed25519 (`PubkeyAcceptedAlgorithms`) before it spends the code. That question names the client's address, never its
+key. It can't ask the other nodes, so keep them on one OpenSSH release.
+
 ### Node commands
 
 ```sh
-pvebreakglass install [--create-ca]      # set this node up (the CA only with --create-ca, on one node, once)
+pvebreakglass install [--create-ca [--ca-type TYPE]]
+                                         # set this node up (the CA only with --create-ca, on one node, once)
 pvebreakglass enrol                      # a new authenticator secret, as root in a terminal ("enroll" works too)
 pvebreakglass status                     # what's set up here, and the code state: last use, wrong codes, lockout
 pvebreakglass watch-root                 # the login watcher (its systemd unit runs it)
@@ -597,7 +663,7 @@ point the check at another secret.
 
 | File | What |
 |---|---|
-| `/etc/pve/priv/pvebreakglass/ca`, `ca.pub` | The SSH CA (ed25519, no passphrase, no expiry). Only with `--create-ca`, on one node: pmxcfs shares it with the rest |
+| `/etc/pve/priv/pvebreakglass/ca`, `ca.pub` | The SSH CA (RSA of 4096 bits unless `--ca-type` says otherwise, no passphrase, no expiry). Only with `--create-ca`, on one node: pmxcfs shares it with the rest |
 | `/etc/ssh/pvebreakglass-ca.pub` | A copy of the CA's public key |
 | `/etc/ssh/sshd_config.d/pvebreakglass-ca.conf` | `TrustedUserCAKeys /etc/ssh/pvebreakglass-ca.pub`: sshd accepts this CA's certificates |
 | `/etc/ssh/sshd_config.d/00-pvebreakglass-key-only.conf` | With `ROOT_KEY_ONLY=1` only: `PermitRootLogin prohibit-password`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no` |
@@ -619,8 +685,9 @@ web UI isn't SSH and is unaffected. Check no one relies on SSH passwords before 
 them yourself. With `0`, `install` still checks that root may log in by key from every checked address, since a
 certificate carries no forced command and would otherwise be refused.
 
-**It checks before and after, and rolls back.** sshd's files are rewritten only if one differs. `install` then runs
-`sshd -t`, reads sshd's effective settings for root (`sshd -T`) from loopback, one address in each `CLIENT_NETS`
+**It checks before and after, and rolls back.** It refuses a CA of a type this node's sshd wouldn't take
+([Key types](#key-types)) before it changes anything. sshd's files are rewritten only if one differs. `install` then
+runs `sshd -t`, reads sshd's effective settings for root (`sshd -T`) from loopback, one address in each `CLIENT_NETS`
 network and each of the node's IPv4 addresses (so `Match Address` blocks for those count), reloads sshd and checks it
 still answers. On any failure it puts the previous files back and reloads again. A reload keeps existing sessions,
 and root's `authorized_keys` is never touched, so normal key logins keep working whatever happens. Running `install`
@@ -671,7 +738,7 @@ are escaped, so text a caller chose can't add mentions or formatting.
 Where to look on a node:
 
 - `journalctl -t pvebreakglass`: one line per event (`event=run`, `refused`, `notify`, `accepted`, with `from=` and
-  `by=`). In what a client sent, every run of digits is masked but in `ssh-ed25519` and a well-formed public key, so a
+  `by=`). In what a client sent, every run of digits is masked but in a key type and a well-formed public key, so a
   code never reaches the journal, even mistyped, quoted or typed with a space.
 - sshd's own line for each login with a certificate, with its key ID `pvebreakglass:<name>@<address>:<serial>`
   (the serial is the Unix time it was issued). Logged by root, anchored and for `root` only, so a crafted user
@@ -696,16 +763,21 @@ There's no revocation list: rotating the CA is the only way to kill a certificat
 node that held `/etc/pve/priv` leaves the cluster or is reinstalled, on suspected compromise, or if the CA file is
 lost. Needs quorum.
 
-1. On one node:
+1. If the new CA is to be of another type than `rsa`, check first that `pvebreakglass status` on **every** node lists
+   that type in `CA types sshd takes`: `install` asks only its own node's sshd, and a node that refuses the new CA is
+   left trusting only the old one, which no longer signs.
+2. On one node:
 
    ```sh
    cd /etc/pve/priv/pvebreakglass && mv ca ca.old && mv ca.pub ca.pub.old
-   pvebreakglass install --create-ca
+   pvebreakglass install --create-ca    # --ca-type TYPE for another type than rsa
    ```
 
-2. On every other node: `pvebreakglass install`. A node that's down keeps trusting the old CA until you do this on
+   If it refuses the type, nothing was made: give one the node takes, or move the two files back.
+
+3. On every other node: `pvebreakglass install`. A node that's down keeps trusting the old CA until you do this on
    it.
-3. Check `pvebreakglass status` shows the same CA fingerprint on every node, then delete `ca.old` and `ca.pub.old`.
+4. Check `pvebreakglass status` shows the same CA fingerprint on every node, then delete `ca.old` and `ca.pub.old`.
 
 ### Re-enrol (a lost phone, a leaked secret, someone leaving)
 
@@ -750,7 +822,11 @@ quorum, use `bg.sh`, or a node's own console with root's password.
 
 ### What is checked, in order
 
-1. **Shape:** a 6-digit code and an `ssh-ed25519` public key, nothing else.
+1. **Shape:** a 6-digit code and a public key of one of the [types it takes](#key-types), nothing else. The key is
+   decoded: the type inside must be the one named, every field the length that type has, with nothing after them. An
+   RSA key must have at least 3072 bits, and a P-384 point must be on the curve. The signer checks all this itself:
+   OpenSSH doesn't read the key until the code is accepted. For a type other than Ed25519, this node's sshd must accept
+   its certificates (checked after step 2).
 2. **Address:** the client's address (the SSH connection's, or a relay's `by=`) must be inside `CLIENT_NETS`. `ping`
    checks this too, so a client finds out before it spends a code.
 3. **Lockout:** with `MAX_FAILS` wrong codes in the last `FAIL_WINDOW` seconds, everything is refused, a correct
@@ -779,6 +855,7 @@ own to check, so whatever calls it decides who may ask.
 | Your authenticator | Generate codes. If it also holds the web UI's entry, then with root's password as well: log in to the web UI, the next row | Use pvebreakglass's codes without a client key and a `CLIENT_NETS` address. Recovery: re-enrol from a node's web Shell (Proxmox VE login, with a recovery key if its second factor is lost too; no pvebreakglass code), which kills the old secret at once |
 | The Proxmox VE `root@pam` login | A root shell from a node's web Shell, with no code and no announcement: this is the recovery path (enrolment) | Nothing pvebreakglass controls: protect the web UI with its own second factor ([Quick start, step 6](#6-protect-the-web-ui-login-too-recommended)) and keep it off untrusted networks |
 | Root on any node, or a departed node's disk | Sign root certificates (the CA key) and generate codes (the secret): `/etc/pve/priv` is on every node | Nothing once the CA is rotated **and** the authenticator re-enrolled; wipe a departed node's disks |
+| A way to break the CA's algorithm (a large enough quantum computer, for RSA, P-384 or Ed25519) | Work out the CA key from its public half, which isn't secret, and sign root certificates without a code, until the CA is rotated. The same way in for a client key asks for a certificate, but still needs a code | Break a hybrid CA (`mldsa44-ed25519`, `mldsa87-p384`) by breaking one of its halves. Choose the CA's type with that in mind: [Key types](#key-types) |
 | A local, non-root user on a node | Use the node's resources like any local user | Read the CA, the secret or the state, or open the code lock (all root-only); post a false "login" announcement (the watcher reads only root's sshd lines); hide a real login |
 | Anyone who can reach a node's SSH port | Try logins, which sshd logs | Post a false "login" announcement with a crafted user name (the watcher matches whole lines from their start); log in, or hide a real login |
 
@@ -792,6 +869,10 @@ How the code on main behaves today:
   cost availability exactly when break-glass is needed.
 - **Full root.** A certificate limits when and from where, not what.
 - **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
+- **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
+  release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless
+  you make those of a newer type. The CA is the one that lasts and that signs for root. The hybrids need OpenSSH 10.6
+  or later on every node ([Key types](#key-types)).
 - **Announcements can fail** without blocking anything; if one is missing, check the journal.
 - **Login announcements come from sshd's journal.** The watcher reads only the lines root's sshd logs (`_UID=0`,
   `_COMM` `sshd` or `sshd-session`), and announces one only when the whole line is a certificate login for root
@@ -845,12 +926,23 @@ every code until it's fixed, since it couldn't tell a used one, and gives a righ
 nobody can use it to find the right one (the announcement says which it was); sign on another node with a new code
 (`BG_NODES="node2 node3" bg.sh sign <code>`).
 
+**"this node's sshd doesn't take certificates from a CA of type ...".** Its OpenSSH is too old for the cluster's CA, or
+a `CASignatureAlgorithms` line in its config leaves the type out. Nothing was changed. The message, and
+`pvebreakglass status`, list the types it takes: create the CA with one of those, or upgrade that node's OpenSSH
+([Key types](#key-types)).
+
+**"this node's sshd doesn't accept a certificate for a ... key".** The same for `BG_KEY_TYPE`: the code isn't spent;
+use another type.
+
 **The certificate is refused at login** (`Permission denied (publickey)`):
 
 - The login comes from a different address than the request did, for example IPv6 for one and IPv4 for the other,
   or a different route. The certificate works only from the address that asked.
 - The certificate has expired (`bg.sh status`), or the CA was rotated since.
 - The node isn't set up, or trusts another CA: `pvebreakglass status` on it.
+- That node's sshd doesn't accept `BG_KEY_TYPE`'s type: `sign` asks only the node that signs. Use another type.
+- An RSA CA or throwaway key is smaller than that node's `RequiredRSASize`, if its sshd config raises that above the
+  4096 bits made here. Neither `install` nor `sign` checks it.
 - Root may not log in by key on that node (`PermitRootLogin`): run `pvebreakglass install` again, which checks.
 
 **"couldn't log in to node1 as root" with a host-key error.** The root connections don't use your ssh config, so
@@ -894,6 +986,16 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
+- **The next release:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)).
+  Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519
+  keys. What's different:
+  - **A new CA is RSA of 4096 bits**, not Ed25519, unless `--ca-type` says otherwise. An older release's `install`
+    refuses a CA that isn't Ed25519, so going back to one after rotating means rotating again.
+  - **Upgrade every node (and change a relay that only passes on `ssh-ed25519`) before setting `BG_KEY_TYPE`**: an
+    older node refuses the key, though without spending the code.
+  - **`install` works with OpenSSH 10.4 and later**, whose `sshd -T` prints setting names in mixed case. Older releases
+    fail their check there and put sshd's files back.
+  - **`status` has two more lines**, `CA type` and `CA types sshd takes`.
 - **0.6.0:** the agent skill moved and became a Claude Code plugin ([The agent skill](#the-agent-skill)).
   `bin/pvebreakglass` and `bg.sh` behave as in 0.5.0, so upgrading the nodes changes only the version `status` and
   `ping` report; no config changes. What's different:
@@ -946,7 +1048,10 @@ first.
 ## Tested with
 
 Proxmox VE 9. Version 8 meets the requirements above but hasn't been tested. The tests run on Python 3.11 and 3.13
-(Debian 12's and 13's). If you run it on another setup, an issue saying whether it worked helps others.
+(Debian 12's and 13's). They sign with real RSA, P-384 and Ed25519 keys. `mldsa44-ed25519`, as the CA and as the
+throwaway key, was tried by hand with OpenSSH 10.6p1's `ssh-keygen` and sshd, where a CA of that type has to be allowed
+in `CASignatureAlgorithms`. `mldsa87-p384` hasn't been run at all: its names and layout come from OpenSSH 10.7's
+source. If you run it on another setup, an issue saying whether it worked helps others.
 
 ## Related projects
 

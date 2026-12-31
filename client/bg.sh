@@ -15,7 +15,10 @@
 #   BG_DOMAIN         appended to a node's name for ssh (example.org: root@node1.example.org); default none
 #   BG_SIGN_IDENTITY  the key whose authorized_keys line on the nodes runs `pvebreakglass sign` (default: ssh's own
 #                     choice, from your ssh config)
-#   BG_SIGN_VIA       a relay host instead: `ssh <relay> sign <code> ssh-ed25519 <key>` must print the certificate
+#   BG_SIGN_VIA       a relay host instead: `ssh <relay> sign <code> <key type> <key>` must print the certificate
+#   BG_KEY_TYPE       the throwaway key's type: ed25519 (default), rsa (4096 bits), ecdsa-p384, mldsa44-ed25519 or
+#                     mldsa87-p384. For another than ed25519 the nodes (and a relay) need a release that takes it, and
+#                     this computer's OpenSSH and every node's must know the type
 #   BG_DIR            where the key, certificate and control sockets live (default $TMPDIR/pvebreakglass-<uid>,
 #                     or $TMPDIR/pbg-<uid>-<first 8 characters of the session> with a session, below): mode 700,
 #                     yours; at most 80 bytes, leaving room for <BG_DIR>/<node> and ssh's 17-character
@@ -46,7 +49,7 @@ if [[ -f $conf ]]; then   # KEY=VALUE only, never sourced: a setting already in 
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
     [[ $line =~ ^(BG_[A-Z_]+)=(.*)$ ]] || die "$conf: not KEY=VALUE: $line"
     k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
-    case $k in BG_NODES|BG_DOMAIN|BG_SIGN_IDENTITY|BG_SIGN_VIA|BG_DIR|BG_MAX_LOGINS) ;; *) die "$conf: unknown $k";; esac
+    case $k in BG_NODES|BG_DOMAIN|BG_SIGN_IDENTITY|BG_SIGN_VIA|BG_KEY_TYPE|BG_DIR|BG_MAX_LOGINS) ;; *) die "$conf: unknown $k";; esac
     if [[ $v =~ ^\"(.*)\"$ || $v =~ ^\'(.*)\'$ ]]; then v=${BASH_REMATCH[1]}; fi
     declare -p "$k" >/dev/null 2>&1 || printf -v "$k" "%s" "$v"
   done < "$conf"
@@ -183,6 +186,12 @@ case $cmd in
       [[ $code =~ ^[0-9]{6}$ ]] || die "usage: bg.sh sign [<6-digit code>] (without it: asked for, or read from stdin)"
     fi
     need_nodes
+    case ${BG_KEY_TYPE:-ed25519} in
+      rsa) make=(-t rsa -b 4096) word=ssh-rsa;;
+      ecdsa-p384) make=(-t ecdsa -b 384) word=ecdsa-sha2-nistp384;;
+      ed25519|mldsa44-ed25519|mldsa87-p384) make=(-t "${BG_KEY_TYPE:-ed25519}") word=ssh-${BG_KEY_TYPE:-ed25519};;
+      *) die "BG_KEY_TYPE '$BG_KEY_TYPE': ed25519, rsa, ecdsa-p384, mldsa44-ed25519 or mldsa87-p384";;
+    esac
     [[ ${BG_SIGN_VIA:-} != -* ]] || die "BG_SIGN_VIA '$BG_SIGN_VIA' isn't a host"
     own_dir   # first: a directory someone else planted in a shared /tmp says so, rather than look like a valid cert
     if cert_valid; then die "a valid certificate is already in $dir (bg.sh status); don't spend another code"; fi
@@ -199,12 +208,15 @@ case $cmd in
       done
       [[ -n $signer ]] || die "no node answered a ping with the signing key; the code isn't spent$why"
     fi
+    ssh-keygen -q "${make[@]}" -N '' -C break-glass -f "$dir/k" \
+      || die "ssh-keygen can't make a ${BG_KEY_TYPE:-ed25519} key here; no code was sent"
+    read -r ktype kb64 _ < "$dir/k.pub"
+    # OpenSSH before 10.6 may make an experimental mldsa44-ed25519, ssh-mldsa44-ed25519@openssh.com: nodes refuse it
+    [[ $ktype == "$word" ]] || die "ssh-keygen can't make a $word key here (it made $ktype); no code was sent"
     if [[ -z $code ]]; then   # a terminal: asked for only now, so it's as fresh as it can be
       read -rs -p "6-digit code: " code; echo >&2
       [[ $code =~ ^[0-9]{6}$ ]] || die "the code is 6 digits; nothing was sent"
     fi
-    ssh-keygen -q -t ed25519 -N '' -C break-glass -f "$dir/k" || die "ssh-keygen failed"
-    read -r ktype kb64 _ < "$dir/k.pub"
     if [[ -n ${BG_SIGN_VIA:-} ]]; then
       sign_ssh "$BG_SIGN_VIA" sign "$code" "$ktype" "$kb64" > "$dir/k-cert.pub"
     else

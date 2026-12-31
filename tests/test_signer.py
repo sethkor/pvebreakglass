@@ -1,10 +1,12 @@
 """The code check (TOTP, replay, lockout, state), the client address and the certificate arguments."""
 
+import base64
 import io
 import ipaddress
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -14,9 +16,10 @@ import time
 import unittest
 from unittest import mock
 
-from _pbg import RFC_SECRET, ROOT, config, pbg
+from _pbg import KEYS, POINT, RFC_SECRET, ROOT, config, line, pbg, rsa_line
 
 T0 = 1_800_000_000.0   # a fixed "now", on a step boundary
+OFF_CURVE = POINT[:-1] + b"\x5e"   # a point's shape, but its y is one less than POINT's
 
 
 def code_at(t):
@@ -463,6 +466,11 @@ class ServeTest(unittest.TestCase):
         key = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A1" * 21 + "A"
         self.assertEqual(pbg.masked(key), key)
         self.assertNotIn("1", pbg.masked(key + "1"))   # not a key's shape: masked
+        for kind, pub in KEYS.items():
+            with self.subTest(kind=kind):
+                for word in pub.split():
+                    self.assertEqual(pbg.masked(word), word)
+        self.assertEqual(pbg.masked("ecdsa-sha2-nistp256"), "ecdsa-sha******-nistp******")   # not a type taken
 
     def test_ping_refuses_an_address_sign_would(self):
         with mock.patch("builtins.print") as out:
@@ -561,6 +569,10 @@ class ServeTest(unittest.TestCase):
             pathlib.Path(self.cfg.watch_cursor).unlink(missing_ok=True)
             return self.watch([], [self.entry("s=1;i=5", message)], **kw)[0]
         self.assertEqual(posts(self.LOGIN), [self.SAID])
+        for key, ca in (("RSA", "RSA"), ("ECDSA", "ECDSA"), ("MLDSA44-ED25519", "MLDSA44-ED25519"),
+                        ("MLDSA87-P384", "MLDSA87-P384")):   # sshd's names for the other types (sshkey.c's shortname)
+            self.assertEqual(posts(self.LOGIN.replace("ED25519-CERT", key + "-CERT").replace("CA ED25519", "CA " + ca)),
+                             [self.SAID], key)
         other = posts(self.LOGIN, trusted="SHA256:zzz")
         self.assertEqual(len(other), 1)
         self.assertIn("not the CA this node trusts", other[0])
@@ -652,6 +664,76 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(lines, ["run: sign '******' ssh-ed25519 AAAA"])
 
 
+class KeyTypeTest(unittest.TestCase):
+    """Which public keys are taken, as the CA or from a client: the type, its fields and an RSA key's size."""
+
+    def test_each_type(self):
+        self.assertEqual(set(KEYS), set(pbg.KEY_TYPES))
+        for kind, pub in KEYS.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(pbg.key_type(*pub.split()), kind)
+
+    def test_rsa_sizes(self):
+        for bits, ok in ((1024, False), (2048, False), (3071, False), (3072, True), (3073, True), (4096, True),
+                         (16384, True), (16385, False)):
+            with self.subTest(bits=bits):
+                self.assertEqual(pbg.key_type(*rsa_line(bits).split()), "rsa" if ok else None)
+        big = (1 << 3071) | 1
+        for why, bad in (("exponent 3", rsa_line(4096, b"\x03")), ("exponent 1", rsa_line(4096, b"\x01")),
+                         ("a padded exponent", rsa_line(4096, b"\x00\x01\x00\x01")),
+                         ("a padded modulus", line("ssh-rsa", b"\x01\x00\x01", big.to_bytes(386, "big"))),
+                         ("a negative modulus", line("ssh-rsa", b"\x01\x00\x01", big.to_bytes(384, "big"))),
+                         ("an even modulus", line("ssh-rsa", b"\x01\x00\x01", (big - 1).to_bytes(385, "big"))),
+                         ("a small one padded to size", line("ssh-rsa", b"\x01\x00\x01", b"\0" * 257 + b"\xff" * 128)),
+                         ("no modulus", line("ssh-rsa", b"\x01\x00\x01")),
+                         ("a field after it", line("ssh-rsa", b"\x01\x00\x01", big.to_bytes(385, "big"), b"x"))):
+            with self.subTest(why=why):
+                self.assertIsNone(pbg.key_type(*bad.split()))
+
+    def test_bad_keys(self):
+        for why, bad in (("a curve too small", line("ecdsa-sha2-nistp256", b"nistp256", b"\x04" + b"\x01" * 64)),
+                         ("another curve inside", line("ecdsa-sha2-nistp384", b"nistp256", POINT)),
+                         ("a compressed point", line("ecdsa-sha2-nistp384", b"nistp384", b"\x02" + b"\x01" * 48)),
+                         ("not a point", line("ecdsa-sha2-nistp384", b"nistp384", b"\x05" + POINT[1:])),
+                         ("no curve", line("ecdsa-sha2-nistp384", POINT)),
+                         ("a point off the curve", line("ecdsa-sha2-nistp384", b"nistp384", OFF_CURVE)),
+                         ("ML-DSA-87 and a point off the curve",
+                          line("ssh-mldsa87-p384", b"\x01" * 2592 + b"\0\0\0\x61" + OFF_CURVE)),
+                         ("the point 0, 0", line("ecdsa-sha2-nistp384", b"nistp384", b"\x04" + bytes(96))),
+                         ("an empty point", line("ecdsa-sha2-nistp384", b"nistp384", b"")),
+                         ("a short ed25519", line("ssh-ed25519", b"\x01" * 31)),
+                         ("ed25519 and more", line("ssh-ed25519", b"\x01" * 32, b"")),
+                         ("ML-DSA-44 alone", line("ssh-mldsa44-ed25519", b"\x01" * 1312)),
+                         ("ML-DSA-87 alone", line("ssh-mldsa87-p384", b"\x01" * 2592)),
+                         ("ML-DSA-87 and no point", line("ssh-mldsa87-p384", b"\x01" * (2592 + 4 + 97))),
+                         ("the earlier experimental name", line("ssh-mldsa44-ed25519@openssh.com", b"\x01" * 1344)),
+                         ("a certificate", line("ssh-mldsa44-ed25519-cert", b"\x01" * 32, b"\x01" * 1344)),
+                         ("DSA", line("ssh-dss", b"\x01" * 128))):
+            with self.subTest(why=why):
+                self.assertIsNone(pbg.key_type(*bad.split()))
+        for kind, pub in KEYS.items():
+            word, b64 = pub.split()
+            for other in KEYS.values():
+                if other != pub:
+                    self.assertIsNone(pbg.key_type(other.split()[0], b64), "another type's name")
+            for bad in (b64[:-4], b64 + "AAAA", b64 + "\n", " " + b64, b64[:40] + "\n" + b64[40:], b64 + "=", "",
+                        "AAAA", "A", "é" + b64[1:]):
+                with self.subTest(kind=kind, bad=bad[-12:]):
+                    self.assertIsNone(pbg.key_type(word, bad))
+        # a long word is refused by its length, before it's decoded, and masked without that work either
+        long = base64.b64encode(b"\0" * 180_000).decode()
+        with mock.patch.object(pbg.base64, "b64decode", side_effect=AssertionError("decoded")):
+            for word in pbg.KEY_WORDS:
+                self.assertIsNone(pbg.key_type(word, long))
+            self.assertEqual(pbg.masked(long), long)   # no digits in it to mask
+        self.assertLess(max(len(pub.split()[1]) for pub in (*KEYS.values(), rsa_line(16384))), pbg.KEY_B64)
+        # base64 whose last character has bits over: it decodes to the same key, and only one way of writing it counts
+        word, b64 = KEYS["mldsa87-p384"].split()
+        self.assertTrue(b64.endswith("8="), b64[-4:])
+        self.assertEqual(base64.b64decode(b64[:-2] + "9="), base64.b64decode(b64))
+        self.assertIsNone(pbg.key_type(word, b64[:-2] + "9="))
+
+
 class SignTest(unittest.TestCase):
     KEY = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
 
@@ -670,14 +752,101 @@ class SignTest(unittest.TestCase):
         pathlib.Path(pub[:-len(".pub")] + "-cert.pub").write_text("ssh-ed25519-cert-v01@openssh.com CERT\n")
         return mock.Mock(returncode=0, stderr="")
 
-    def sign(self, who, code=None):
+    def sign(self, who, code=None, pub=None):
         r = pbg.Run(self.cfg, who)
         r.post = lambda icon, text: self.posts.append((icon, text))
         with mock.patch.object(pbg.time, "time", return_value=T0), \
                 mock.patch.object(pbg.subprocess, "run", side_effect=self.fake_keygen), \
                 mock.patch.object(pbg.sys, "stdout") as out:
-            pbg.sign(r, [code or code_at(T0), "ssh-ed25519", self.KEY])
+            pbg.sign(r, [code or code_at(T0), *(pub or f"ssh-ed25519 {self.KEY}").split()])
         return out.write.call_args[0][0]
+
+    def test_other_key_types_need_an_sshd_that_accepts_them(self):
+        """Asked for the client's address, and before the code is spent. ed25519 asks nothing, as before."""
+        logs_in = "pubkeyacceptedalgorithms " + ",".join(a for t in pbg.KEY_TYPES.values() for a in t.logs_in)
+        with mock.patch.object(pbg, "effective") as effective:
+            for kind, pub in KEYS.items():
+                for says in ({logs_in.replace(a, "x") for a in pbg.KEY_TYPES[kind].logs_in}, set(), None):
+                    if kind == "ed25519" or (kind == "rsa" and says):   # rsa: either name will do, below
+                        continue
+                    effective.return_value = says
+                    with self.subTest(kind=kind, says=says), self.assertRaises(SystemExit) as e:
+                        self.sign("alice@192.0.2.10", pub=pub)
+                    self.assertIn(f"doesn't accept a certificate for a {kind} key", str(e.exception.code))
+                    self.assertEqual(effective.call_args[0], (ipaddress.ip_address("192.0.2.10"),))
+            self.assertEqual((self.posts, self.calls), ([], []))
+            self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
+            effective.reset_mock()
+            effective.return_value = {logs_in.replace("rsa-sha2-512-cert-v01@openssh.com,", "")}
+            for kind, pub in KEYS.items():
+                for f in (self.cfg.shared_state, self.cfg.local_state):
+                    pathlib.Path(f).unlink(missing_ok=True)
+                with self.subTest(kind=kind):
+                    self.assertIn("CERT", self.sign("alice@192.0.2.10", pub=pub))
+            self.assertEqual(effective.call_count, len(KEYS) - 1)
+
+    def test_a_small_rsa_key_is_refused_before_the_code_is_spent(self):
+        with self.assertRaises(SystemExit) as e:
+            self.sign("alice@192.0.2.10", pub=rsa_line(2048))
+        self.assertIn("not a ssh-rsa public key of at least 3072 bits", str(e.exception.code))
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
+
+    def test_a_point_off_the_curve_is_refused_before_the_code_is_spent(self):
+        """By the signer's own arithmetic: no command is run."""
+        with mock.patch.object(pbg, "effective") as effective, self.assertRaises(SystemExit) as e:
+            self.sign("alice@192.0.2.10", pub=line("ecdsa-sha2-nistp384", b"nistp384", OFF_CURVE))
+        self.assertIn("not a ", str(e.exception.code))
+        effective.assert_not_called()
+        self.assertEqual((self.posts, self.calls), ([], []))
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
+
+    def test_nothing_reads_the_key_before_the_code_is_accepted(self):
+        """With a wrong code, no command is given a key of any type, and sshd is asked by address only."""
+        accepts = {"pubkeyacceptedalgorithms " + ",".join(a for t in pbg.KEY_TYPES.values() for a in t.logs_in)}
+        wrong = f"{(int(code_at(T0)) + 1) % 10**6:06d}"
+        for kind, pub in KEYS.items():
+            for f in (self.cfg.shared_state, self.cfg.local_state):
+                pathlib.Path(f).unlink(missing_ok=True)
+            with self.subTest(kind=kind), mock.patch.object(pbg, "effective", return_value=accepts) as effective:
+                with self.assertRaises(SystemExit):
+                    self.sign("alice@192.0.2.10", code=wrong, pub=pub)
+                self.assertEqual(self.calls, [])
+                for c in effective.call_args_list:
+                    self.assertEqual(c, mock.call(ipaddress.ip_address("192.0.2.10")))
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+    def test_real_keys_and_certificates(self):
+        """Every type this machine's ssh-keygen can make, as the CA and as the client's key, signed for real."""
+        d, have = pathlib.Path(self.tmp.name), {}
+        for kind, t in pbg.KEY_TYPES.items():
+            p = subprocess.run(["ssh-keygen", "-q", *t.make, "-N", "", "-C", "x", "-f", str(d / kind)],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+            pub = (d / f"{kind}.pub").read_text().split()[:2] if p.returncode == 0 else [""]
+            if pub[0].endswith("@openssh.com"):   # an experimental form some releases before 10.6 make
+                self.assertIsNone(pbg.key_type(*pub))
+            elif p.returncode == 0:
+                have[kind] = " ".join(pub)
+                self.assertEqual(pbg.key_type(*have[kind].split()), kind)
+        self.assertLessEqual({"rsa", "ecdsa-p384", "ed25519"}, set(have))
+        accepts = {"pubkeyacceptedalgorithms " + ",".join(a for t in pbg.KEY_TYPES.values() for a in t.logs_in)}
+        for ca in have:
+            self.cfg = config(self.tmp.name)
+            shutil.copy(d / ca, self.cfg.ca)
+            for kind, pub in have.items():
+                for f in (self.cfg.shared_state, self.cfg.local_state):
+                    pathlib.Path(f).unlink(missing_ok=True)
+                with self.subTest(ca=ca, kind=kind), mock.patch.object(pbg, "effective", return_value=accepts), \
+                        mock.patch.object(pbg.Run, "post"), mock.patch.object(pbg.sys, "stdout") as out:
+                    pbg.sign(pbg.Run(self.cfg, "alice@192.0.2.10"), [code_at(time.time()), *pub.split()])
+                    (d / "out-cert.pub").write_text(out.write.call_args[0][0])
+                    said = subprocess.run(["ssh-keygen", "-L", "-f", str(d / "out-cert.pub")], capture_output=True,
+                                          text=True, check=True).stdout
+                    word = pbg.KEY_TYPES[kind].word
+                    self.assertRegex(said, rf"Type: {word}-cert(-v01@openssh\.com)? user certificate")
+                    self.assertIn(f"(using {pbg.KEY_TYPES[ca].signs})", said)
+                    self.assertRegex(said, r"Principals:\s+root\n")
+                    self.assertRegex(said, r"Critical Options:\s+source-address 192\.0\.2\.10/32\n")
+                    self.assertRegex(said, r"Extensions:\s+permit-pty\n")
 
     def test_certificate_arguments(self):
         cert = self.sign("alice@192.0.2.10")
