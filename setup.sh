@@ -197,7 +197,7 @@ for i in "${!nodes[@]}"; do
 done
 # This release's pvebreakglass, from a temporary directory, must accept the config each node will have (--config, or
 # its own), before any node gets the new script; its status on the first node also says whether there's a CA,
-# and on each node which types of CA its sshd takes (the cluster has one CA, so its type must suit every node)
+# and on each node which types of CA its sshd takes (each must take the cluster's CA, two in a rotation)
 ca0=""
 for i in "${!nodes[@]}"; do
   (( fail == 0 )) || break

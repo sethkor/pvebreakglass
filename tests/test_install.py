@@ -295,11 +295,14 @@ class RotateTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
 
     def test_a_drop_cut_off_at_any_step(self):
-        """The new CA signs throughout, plain install trusts it, and running --drop-ca again finishes if there's
-        anything left to do."""
+        """The new CA signs throughout, whatever signs is trusted after any install, even going back to the old CA
+        where it's still there, and running --drop-ca again finishes."""
         real = {n: getattr(os, n) for n in ("replace", "unlink")}
-        for stop in range(3):   # before the rename, then before unlinking ca-new.pub, then ca-signs-with
-            with self.subTest(stop=stop):
+        # before unlinking ca.pub, the rename, unlinking ca-new.pub, then ca-signs-with; and what's run after it
+        for stop, then in [(s, t) for s in range(4) for t in ([], ["--sign-with", "new"], ["--sign-with", "old"])]:
+            if stop > 1 and then:
+                continue   # one CA is left by then: --sign-with is refused
+            with self.subTest(stop=stop, then=then):
                 for f in os.listdir(self.cfg.priv_dir):
                     os.unlink(f"{self.cfg.priv_dir}/{f}")
                 for opts in (["--create-ca", "--ca-type", "ed25519"], ["--new-ca"], ["--sign-with", "new"]):
@@ -318,12 +321,40 @@ class RotateTest(unittest.TestCase):
                         mock.patch.object(pbg.os, "unlink", step("unlink")), \
                         self.assertRaisesRegex(OSError, "cut off"):
                     pbg.install(self.cfg, ["--drop-ca"])
-                self.assertEqual(self.signs(), "rsa")
-                pbg.install(self.cfg, [])
                 self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+                pbg.install(self.cfg, then)
+                kept = "ed25519" if then[-1:] == ["old"] else "rsa"
+                self.assertEqual((self.trusted(), self.signs()),
+                                 (["ed25519", "rsa"] if stop < 2 else ["rsa"], kept))
                 pbg.install(self.cfg, ["--drop-ca"])
-                self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+                self.assertEqual((self.trusted(), self.signs()), ([kept], kept))
                 self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+                self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS[kept] + " pvebreakglass-ca\n")
+
+    def test_a_drop_whose_reload_fails_deletes_nothing(self):
+        for opts in (["--new-ca"], ["--sign-with", "new"]):
+            pbg.install(self.cfg, opts)
+        before = sorted(os.listdir(self.cfg.priv_dir))
+        self.sys.reload_rc = 1
+        with self.assertRaisesRegex(pbg.SetupError, "put back"):
+            pbg.install(self.cfg, ["--drop-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519", "rsa"], "rsa"))
+        self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), before)
+        self.sys.reload_rc = 0
+        pbg.install(self.cfg, ["--drop-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+
+    def test_a_new_ca_whose_reload_fails(self):
+        """Plain install finishes it, as the refusal to make another says."""
+        self.sys.reload_rc = 1
+        with self.assertRaisesRegex(pbg.SetupError, "put back"):
+            pbg.install(self.cfg, ["--new-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519"], "ed25519"))
+        self.sys.reload_rc = 0
+        with self.assertRaisesRegex(pbg.SetupError, "plain `install`"):
+            pbg.install(self.cfg, ["--new-ca"])
+        pbg.install(self.cfg, [])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519", "rsa"], "ed25519"))
 
     def test_a_leftover_choice_doesnt_make_a_new_ca_sign(self):
         pathlib.Path(self.cfg.signs_with).write_text("new\n")

@@ -774,8 +774,9 @@ the old CA only.
    `pvebreakglass install` on every other node, straight away: each trusts the old CA until its own `install`.
    `pvebreakglass status` on each must say `sshd trust: this CA`, with no second CA.
 
-To give up before step 5 (or after `--sign-with old`), run step 7: it's then the new CA that is deleted. If a step is
-cut off, run it again.
+To give up before step 5 (or after `--sign-with old`), run step 7: it's then the new CA that is deleted. If a step
+fails or is cut off, run it again. If `--new-ca` then says the CA is there already, plain `pvebreakglass install`
+finishes that step.
 
 #### At once
 

@@ -979,14 +979,14 @@ def unlink(*paths):
             os.unlink(p)
 
 
-def drop_ca(cfg):
-    """Ends a rotation: keeps only the CA that signs, as `ca`. Stopped at any step, `sign` still uses that CA, and
-    running it again finishes. Checks first that this node's sshd takes the one kept."""
-    keep = signing_ca(cfg)
-    pub = ensure_ca(cfg, keep, False)
-    if keep == cfg.new_ca:
-        write_private(cfg.ca + ".pub", f"{pub} {CA_COMMENT}\n")
+def drop_ca(cfg, pub):
+    """Ends a rotation, once sshd here trusts only the CA that signs, whose public key is `pub`: keeps that one, as
+    `ca`. Stopped at any step, `sign` still uses that CA, and `ca` never has the other's ca.pub beside it (none for a
+    moment: ensure_ca makes it again from the key), so running it again finishes, and any other option is safe."""
+    if signing_ca(cfg) == cfg.new_ca:
+        unlink(cfg.ca + ".pub")
         os.replace(cfg.new_ca, cfg.ca)   # from here `ca` is the new one, and ca-signs-with means nothing
+        write_private(cfg.ca + ".pub", f"{pub} {CA_COMMENT}\n")
     unlink(cfg.new_ca, cfg.new_ca + ".pub", cfg.signs_with)
 
 
@@ -1155,8 +1155,9 @@ def install_options(opts):
 
 
 def install_cas(cfg, what, word):
-    """Does what install's options say to the cluster's CAs (but --sign-with, which waits until sshd here trusts
-    both); returns the public keys sshd is to trust. `ca` comes first: sshd may stop at a line it can't read."""
+    """Does what install's options say to the cluster's CAs, but for --sign-with and --drop-ca, which wait until sshd
+    here trusts what they need; returns the public keys sshd is to trust. `ca` comes first: sshd may stop at a line
+    it can't read."""
     second = has_ca(cfg.new_ca)
     if what == "--create-ca" and second and not has_ca(cfg.ca):
         raise SetupError(f"{cfg.new_ca} is there, from a rotation that wasn't finished, and would be trusted beside "
@@ -1164,15 +1165,14 @@ def install_cas(cfg, what, word):
     if what == "--drop-ca":
         if not second and not os.path.lexists(cfg.signs_with):
             raise SetupError("there's one CA only: nothing to drop")
-        drop_ca(cfg)
-        second = False
+        return [ensure_ca(cfg, signing_ca(cfg), False)]
     if what == "--sign-with" and not second:
         raise SetupError("there's one CA only, and it signs: install --new-ca makes a second")
     pubs = [ensure_ca(cfg, cfg.ca, what == "--create-ca", word if what == "--create-ca" else None)]
     if what == "--new-ca":
         if second:
-            raise SetupError(f"{cfg.new_ca} is there already: finish that rotation first (install --drop-ca keeps "
-                             "only the CA that signs)")
+            raise SetupError(f"{cfg.new_ca} is there already: plain `install` trusts it here too. To make another, "
+                             "finish that rotation first (install --drop-ca keeps only the CA that signs)")
         check_ca_type(cfg, word or CA_TYPE)
         unlink(cfg.signs_with)   # left by a --drop-ca that was cut off: the new CA mustn't sign until it's chosen
         second = True
@@ -1191,6 +1191,10 @@ def install(cfg, opts):
         write_private(cfg.signs_with, "new\n")
     elif what == "--sign-with":
         unlink(cfg.signs_with)
+    elif what == "--drop-ca":
+        drop_ca(cfg, ca_pubs[0])
+    if what in ("--new-ca", "--drop-ca"):
+        print("Now run `pvebreakglass install` on every other node: each trusts what it did until then")
     os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
     u = f"{cfg.unit_dir}/{UNIT}"
     if _read(u) != unit_text():
@@ -1204,8 +1208,6 @@ def install(cfg, opts):
     other = "" if len(ca_pubs) < 2 else f" (signs; {fingerprint(cfg.ca if signs == cfg.new_ca else cfg.new_ca)} is " \
         "trusted too)"
     print(f"{os.uname().nodename}: {done}; CA {fingerprint(signs)}{other}; {UNIT} running")
-    if what in ("--new-ca", "--drop-ca"):
-        print("Now run `pvebreakglass install` on every other node: each trusts what it did until then")
 
 
 USAGE = (f"usage: pvebreakglass enrol | install {INSTALL} | status | watch-root | "
