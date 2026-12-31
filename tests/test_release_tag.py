@@ -4,6 +4,7 @@ Each test builds a small repo in a temporary directory: main with a merged PR (a
 a branch commit), throwaway SSH keys, and tags made with `git tag -s`. Nothing touches this checkout's own tags.
 """
 
+import base64
 import os
 import shutil
 import subprocess
@@ -15,6 +16,30 @@ VERIFY = os.path.join(HERE, "..", "tools", "verify-release-tag.sh")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.org", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+RSA_MIN = 3072   # bits: the smallest RSA key that may sign a release
+
+
+def key_problem(ktype, b64):
+    """Why a public key may not sign a release, or None: Ed25519 (a security key's too), or RSA of RSA_MIN bits or
+    more. The type inside the key must be the one named."""
+    if ktype not in ("ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ssh-rsa"):
+        return f"type {ktype}"
+    blob, parts = base64.b64decode(b64, validate=True), []
+    while blob:
+        n = int.from_bytes(blob[:4], "big")
+        if len(blob) < 4 + n:
+            return "cut short"
+        parts.append(blob[4:4 + n])
+        blob = blob[4 + n:]
+    if not parts or parts[0] != ktype.encode():
+        return f"not a {ktype} key inside"
+    if ktype == "ssh-rsa":   # its name, the exponent, the modulus
+        if len(parts) != 3:
+            return "not an RSA key"
+        bits = int.from_bytes(parts[2], "big").bit_length()
+        if bits < RSA_MIN:
+            return f"RSA of {bits} bits"
+    return None
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
@@ -88,6 +113,17 @@ class VerifyReleaseTag(unittest.TestCase):
         self.tag("v0.1.0", key="other")
         self.assertEqual(self.verify("v0.1.0")[0], 0)
 
+    def test_an_rsa_key_signs_a_release(self):
+        k = os.path.join(os.path.dirname(self.d), "rsa")
+        subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", str(RSA_MIN), "-N", "", "-f", k], check=True)
+        with open(k + ".pub", encoding="utf-8") as f:
+            self.keys["rsa"] = (k, f.read().split()[:2])
+        self.tag("v0.1.0", key="rsa")
+        self.assertRefused("v0.1.0", "isn't signed by a key in")   # not listed yet
+        self.allow("rsa")
+        code, out = self.verify("v0.1.0")
+        self.assertEqual(code, 0, out)
+
     def test_an_unsigned_annotated_tag_is_refused(self):
         self.tag("v0.1.0", sign="annotated")
         self.assertRefused("v0.1.0", "isn't signed by a key in")
@@ -160,13 +196,30 @@ class AllowedSigners(unittest.TestCase):
 
     def test_the_repos_signers_file_is_well_formed(self):
         """main's .github/allowed_signers, which release.yml reads: each key line ssh-keygen's format, namespace git,
-        principal pvebreakglass-release. No key at all is allowed (nothing can be released until one is added)."""
+        principal pvebreakglass-release, a key key_problem takes. No key at all is allowed (nothing can be released
+        until one is added)."""
         for k in self.keys():
             with self.subTest(principal=k[0]):
                 self.assertEqual(len(k), 4, k)
                 self.assertEqual(k[0], "pvebreakglass-release")
                 self.assertEqual(k[1], 'namespaces="git"')
-                self.assertIn(k[2], ("ssh-ed25519", "sk-ssh-ed25519@openssh.com"))
+                self.assertIsNone(key_problem(k[2], k[3]))
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
+    def test_which_keys_may_be_listed(self):
+        def made(*how):
+            with tempfile.TemporaryDirectory() as t:
+                subprocess.run(["ssh-keygen", "-q", *how, "-N", "", "-f", f"{t}/k"], check=True)
+                with open(f"{t}/k.pub", encoding="utf-8") as f:
+                    return f.read().split()[:2]
+        rsa = made("-t", "rsa", "-b", "3072")
+        ed25519 = made("-t", "ed25519")
+        self.assertIsNone(key_problem(*rsa))
+        self.assertIsNone(key_problem(*ed25519))
+        self.assertEqual(key_problem(*made("-t", "rsa", "-b", "2048")), "RSA of 2048 bits")
+        self.assertEqual(key_problem(*made("-t", "ecdsa", "-b", "256")), "type ecdsa-sha2-nistp256")
+        self.assertEqual(key_problem("ssh-rsa", ed25519[1]), "not a ssh-rsa key inside")   # a name isn't enough
+        self.assertEqual(key_problem("ssh-rsa", rsa[1][:400]), "cut short")
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
     def test_without_a_key_in_it_every_tag_is_refused(self):
