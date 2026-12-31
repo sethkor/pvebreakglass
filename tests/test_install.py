@@ -505,6 +505,44 @@ class RotateTest(unittest.TestCase):
         pathlib.Path(self.trust).write_text(KEYS["ed25519"] + " pvebreakglass-ca\n")
         self.assertEqual(said()[-1], "sshd trust: a DIFFERENT key (run install)")
 
+    def test_two_drops_at_once_that_keep_different_cas(self):
+        """The other node's is done between this one's sshd and its files: this one is refused, the CA stays whole."""
+        real = pbg.install_sshd
+        for word, kept in (("old", "rsa"), ("new", "ed25519")):   # what this node chose, what the other one keeps
+            with self.subTest(word=word, kept=kept):
+                for f in os.listdir(self.cfg.priv_dir):
+                    os.unlink(f"{self.cfg.priv_dir}/{f}")
+                for opts in (["--create-ca", "--ca-type", "ed25519"], ["--new-ca"], ["--sign-with", word]):
+                    pbg.install(self.cfg, opts)
+
+                def and_then(cfg, pubs, kept=kept):
+                    done = real(cfg, pubs)
+                    pbg.drop_ca(cfg, KEYS[kept])
+                    return done
+                with mock.patch.object(pbg, "install_sshd", and_then), \
+                        self.assertRaisesRegex(pbg.SetupError, "kept the other CA"):
+                    pbg.install(self.cfg, ["--drop-ca"])
+                self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS[kept] + " pvebreakglass-ca\n")
+                pbg.install(self.cfg, [])   # as the refusal says
+                self.assertEqual((self.trusted(), self.signs()), ([kept], kept))
+
+    def test_the_ca_renamed_while_its_pub_is_written(self):
+        """The narrowest case: no ca.pub is left beside another key, and the next install makes the right one."""
+        pbg.install(self.cfg, ["--new-ca"])
+        os.unlink(self.cfg.ca + ".pub")
+        real = pbg.write_private
+
+        def and_then(path, text):
+            real(path, text)
+            os.replace(self.cfg.new_ca, self.cfg.ca)
+        with mock.patch.object(pbg, "write_private", and_then), \
+                self.assertRaisesRegex(pbg.SetupError, "kept the other CA"):
+            pbg.drop_ca(self.cfg, KEYS["ed25519"])
+        self.assertIsNone(self.read(self.cfg.ca + ".pub"))
+        pbg.install(self.cfg, [])
+        self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+        self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS["rsa"] + " pvebreakglass-ca\n")
+
     def test_status_names_a_ca_without_its_pub(self):
         """As a --drop-ca cut off at its first step leaves it: plain install doesn't make ca.pub again then."""
         pbg.install(self.cfg, ["--new-ca"])

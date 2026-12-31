@@ -1022,12 +1022,26 @@ def drop_ca(cfg, pub):
     `ca`. Stopped at any step, `sign` still uses that CA, and `ca` never has the other's ca.pub beside it (none for a
     moment: ensure_ca then goes by the key), so running it again finishes, and any other option is safe.
     It goes by `pub`, not by which one signs now: another node's --sign-with may have changed that since, and the CA
-    this sshd trusts mustn't be the one deleted."""
+    this sshd trusts mustn't be the one deleted. If another node's --drop-ca keeps the other CA at the same moment, one
+    of the two is refused, and `ca` and ca.pub stay a pair: a mismatch would have sshd refuse every new certificate."""
+    def is_kept():   # asked of the key itself, not of ca.pub
+        return _run(["ssh-keygen", "-y", "-f", cfg.ca]).stdout.split()[:2] == pub.split()
+
+    lost = SetupError("another node's --drop-ca kept the other CA at the same moment. Run `pvebreakglass install` on "
+                      "every node, then check that `pvebreakglass status` names the same CA on each")
     if has_ca(cfg.new_ca) and (_read(cfg.new_ca + ".pub") or "").split()[:2] == pub.split():
         unlink(cfg.ca + ".pub")
-        os.replace(cfg.new_ca, cfg.ca)   # from here `ca` is the new one, and ca-signs-with means nothing
+        try:
+            os.replace(cfg.new_ca, cfg.ca)   # from here `ca` is the new one, and ca-signs-with means nothing
+        except FileNotFoundError:
+            raise lost from None
     if (_read(cfg.ca + ".pub") or "").split()[:2] != pub.split():   # renamed just now, or in a run that was cut off
+        if not is_kept():
+            raise lost
         write_private(cfg.ca + ".pub", f"{pub} {CA_COMMENT}\n")
+        if not is_kept():   # renamed since: without a ca.pub, install goes by the key
+            unlink(cfg.ca + ".pub")
+            raise lost
     unlink(cfg.new_ca, cfg.new_ca + ".pub", cfg.signs_with)
 
 
