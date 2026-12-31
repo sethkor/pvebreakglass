@@ -559,8 +559,9 @@ def client_address(cfg, who):
 
 
 def signing_ca(cfg):
-    """The CA that signs: `ca`, or during a rotation `ca-new` once `install --sign-with new` has chosen it."""
-    chosen = (_read(cfg.signs_with) or "").strip() == "new" and has_ca(cfg.new_ca)
+    """The CA that signs: `ca`, or during a rotation `ca-new` once `install --sign-with new` has chosen it.
+    Never `ca-new` with no `ca` (moved away, as no command here leaves it): `sign` then refuses, as install does."""
+    chosen = (_read(cfg.signs_with) or "").strip() == "new" and has_ca(cfg.new_ca) and has_ca(cfg.ca)
     return cfg.new_ca if chosen else cfg.ca
 
 
@@ -616,7 +617,8 @@ def sign(r, rest):
         sys.exit("pvebreakglass: signing failed (the code is used up; the node's journal says why)")
     until = time.strftime("%H:%M", time.localtime(serial + cfg.cert_minutes * 60))
     r.post("\U0001F513", f"root certificate issued, valid until {until}, from {ip} only (serial {serial}); "
-                         "each login with it is announced")
+                         "each login with it is announced"
+           + (". Two CAs are trusted: finish the rotation (install --drop-ca)" if has_ca(cfg.new_ca) else ""))
     sys.stdout.write(cert)
 
 
@@ -986,7 +988,11 @@ def ensure_ca(cfg, ca, create, kind=None):
 
 
 def has_ca(ca):
-    return os.path.exists(ca) and os.path.getsize(ca) > 0
+    """Never raises: `sign` asks after the code is spent too, and another node may move the file meanwhile."""
+    try:
+        return os.path.getsize(ca) > 0
+    except OSError:
+        return False
 
 
 def unlink(*paths):

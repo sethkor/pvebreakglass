@@ -723,7 +723,8 @@ Then, once for the cluster: delete the `pvebreakglass sign` lines from root's `a
 Each announcement reads `<icon> pvebreakglass (<node>): <who>: <what>`, where `<who>` is `<name>@<address>` for a
 request, `root` for `check-code`, `sshd` for a login and `enrol` for an enrolment. Announced:
 
-- a root certificate issued: valid until, the address it's tied to, its serial
+- a root certificate issued: valid until, the address it's tied to, its serial, and a reminder while the CA is being
+  [rotated with an overlap](#with-an-overlap)
 - a wrong or reused code, with the count (`2/5`), and the lockout when the count reaches `MAX_FAILS`, for `sign`
   and `check-code` alike
 - every login made with a certificate (by the watcher), one made while the watcher was stopped or restarting included:
@@ -910,7 +911,8 @@ How the code on main behaves today:
 - **No revocation** (`RevokedKeys`) and no scheduled CA rotation: see [Rotate the CA](#rotate-the-ca).
 - **Two CAs during an overlap are two keys to root.** Both are trusted on every node, so sshd is only as strong as the
   weaker: moving to a hybrid CA gains nothing until the old one is dropped on every node. Nothing ends an overlap by
-  itself; `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no
+  itself, but every announcement of a certificate says that two CAs are trusted, so a rotation left half done doesn't go
+  unnoticed. `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no
   first one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed).
 - **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
   release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless

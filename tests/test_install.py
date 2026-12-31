@@ -401,9 +401,10 @@ class RotateTest(unittest.TestCase):
         with self.assertRaisesRegex(pbg.SetupError, "move it away first"):
             pbg.install(self.cfg, ["--create-ca"])
         self.assertFalse(pathlib.Path(self.cfg.ca).exists())
-        for pub in (None, KEYS["rsa"] + " pvebreakglass-ca\n"):   # status says so, with or without its .pub
-            if pub:
-                pathlib.Path(self.cfg.new_ca + ".pub").write_text(pub)
+        for f, text in ((None, ""), (self.cfg.new_ca + ".pub", KEYS["rsa"] + " pvebreakglass-ca\n"),
+                        (self.cfg.signs_with, "new\n")):   # status says so: without its .pub, with it, and chosen to sign
+            if f:
+                pathlib.Path(f).write_text(text)
             said = []
             with mock.patch("builtins.print", side_effect=lambda *a, said=said, **kw: said.append(a[0])):
                 pbg.status(self.cfg)

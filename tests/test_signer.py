@@ -788,9 +788,16 @@ class SignTest(unittest.TestCase):
         for says, ca in (("new\n", self.cfg.new_ca), ("old\n", self.cfg.ca), ("", self.cfg.ca)):
             pathlib.Path(self.cfg.signs_with).write_text(says)
             self.assertEqual(signer(), ca, says)
+            self.assertIn("Two CAs are trusted", self.posts[-1][1])
         pathlib.Path(self.cfg.signs_with).write_text("new\n")
         pathlib.Path(self.cfg.new_ca).unlink()
         self.assertEqual(signer(), self.cfg.ca)
+        self.assertNotIn("Two CAs", self.posts[-1][1])
+        os.rename(self.cfg.ca, self.cfg.new_ca)   # no first one: refused before the code is spent
+        with self.assertRaises(SystemExit) as e:
+            signer()
+        self.assertIn("no CA key", str(e.exception.code))
+        self.assertEqual(pbg.load_state(self.cfg, now=T0)["last"], 0)
 
     def test_a_small_rsa_key_is_refused_before_the_code_is_spent(self):
         with self.assertRaises(SystemExit) as e:
