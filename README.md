@@ -1075,8 +1075,9 @@ first.
 - **0.7.0:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)), a CA
   rotation [with an overlap](#with-an-overlap), and the key that signs releases after 0.7.0.
   Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519
-  keys. The upgrade from 0.5.0 was tested on one Proxmox VE node. The new key types and the CA rotation haven't been,
-  and no cluster has changed its CA with the new steps ([Tested with](#tested-with)). What's different:
+  keys. The upgrade from 0.5.0 was tested on a real cluster, and the RSA and P-384 types and the CA rotation on one
+  Proxmox VE node. No cluster of several nodes has changed its CA with the new steps ([Tested with](#tested-with)).
+  What's different:
   - **If you check release tags, add the new release key** to your signers file once you've checked this release's tag:
     releases after 0.7.0 are signed with it, not with the key that signs this one ([Install](#install)).
   - **A new CA is RSA of 4096 bits**, not Ed25519, unless `--ca-type` says otherwise. An older release's `install`
@@ -1151,14 +1152,18 @@ real throwaway key of the same type and logs in to that machine's sshd as root w
 Neither type has been tested on a Proxmox VE node. `mldsa44-ed25519` was also tried by hand with OpenSSH 10.6p1's
 `ssh-keygen` and sshd, where a CA of that type has to be allowed in `CASignatureAlgorithms`.
 
-**Upgrading from 0.5.0 to 0.7.0, and going back, was tested on one Proxmox VE 9.3 node** (OpenSSH 10.0p2) on 31
-December 2026, with an Ed25519 CA. After each change `install` left sshd's files and the CA as they were, a new
-certificate logged in as root, the login was announced and a used code was refused. `status` listed the CA types that
-node's sshd takes: `rsa`, `ecdsa-p384` and `ed25519`.
+**0.7.0 on Proxmox VE 9.3** (OpenSSH 10.0p2), on 31 December 2026 and 1 January 2027:
 
-**The rest of what 0.7.0 adds hasn't been run on a Proxmox VE node:** CAs and client keys of the new types, the two-CA
-`install` options and the journal position a first `install` saves. No cluster has changed its CA with the steps in
-[With an overlap](#with-an-overlap).
+- **The upgrade from 0.5.0,** with an Ed25519 CA: on one test node, to 0.7.0 and back, then on a real cluster. `install`
+  left the CA as it was, and a certificate made afterwards logged in as root on every node, each login announced.
+- **On the test node,** a first `install` (a login made before the watcher first started was announced), an RSA and a
+  P-384 CA, and P-384, RSA and Ed25519 client keys, asked for by a script rather than `bg.sh`.
+- **On the test node,** the steps in [With an overlap](#with-an-overlap), from an Ed25519 CA to an RSA one, with a login
+  at each step, going back to the old CA, and giving up a rotation. The old CA's certificate stopped working after
+  `--drop-ca`.
+
+**Not tested:** changing the CA of a cluster of several nodes, and the ML-DSA types on a Proxmox VE node (this OpenSSH
+doesn't take them, and `install --new-ca` refused to make such a CA).
 
 If you run it on another setup, an issue saying whether it worked helps others.
 
