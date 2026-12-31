@@ -357,6 +357,13 @@ class Setup(unittest.TestCase):
         self.assertIn("n1: a second CA is there", r.stdout)
         self.assertEqual(self.changes(), [])
 
+    def test_create_ca_during_a_rotation(self):
+        r = self.run_setup("--config", str(self.config), "--create-ca", "n1", "n2", FAKE_SECOND="rsa")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the cluster has a CA already", r.stdout)
+        self.assertNotIn("a second CA is there", r.stdout)
+        self.assertEqual(self.changes(), [])
+
     def test_identity_for_a_cluster_already_set_up(self):
         k = self.tmp / "k"
         k.write_text("key\n")

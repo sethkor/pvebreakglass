@@ -214,7 +214,9 @@ for i in "${!nodes[@]}"; do
   fi
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
   takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
-  if (( create )) && grep -q '^Second CA: ' <<< "$out"; then   # install would refuse, but only after step 2's changes
+  # A second CA with no first one: install would refuse, but only after step 2's changes. With both, a rotation is under
+  # way: refused below, as any cluster that has a CA
+  if (( create )) && grep -q '^CA: none' <<< "$out" && grep -q '^Second CA: ' <<< "$out"; then
     echo "$n: a second CA is there, from a rotation that wasn't finished (README, Rotate the CA)"; fail=1; continue
   fi
   if (( create )); then want=${ca_type:-$default_ca_type}; else want=$(sed -nE 's/^(Second )?CA type: //p' <<< "$out"); fi
