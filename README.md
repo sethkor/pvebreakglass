@@ -548,7 +548,7 @@ file is read, never sourced; a setting already in the environment wins.
 | `BG_DOMAIN` | none | Appended to each node's name: `node1` becomes `root@node1.example.org` |
 | `BG_SIGN_IDENTITY` | your ssh config's choice | The key in the forced-command line |
 | `BG_SIGN_VIA` | none | A relay host to ask instead of a node ([below](#a-relay-optional)) |
-| `BG_KEY_TYPE` | `ed25519` | The throwaway key's type: `ed25519`, `rsa` (4096 bits), `ecdsa-p384`, `mldsa44-ed25519` or `mldsa87-p384` ([Key types](#key-types) says what each needs) |
+| `BG_KEY_TYPE` | `ecdsa-p384` | The throwaway key's type: `ecdsa-p384`, `rsa` (4096 bits), `ed25519`, `mldsa44-ed25519` or `mldsa87-p384` ([Key types](#key-types) says what each needs) |
 | `BG_DIR` | `$TMPDIR/pvebreakglass-<uid>`; with a session `$TMPDIR/pbg-<uid>-<session>` | Where the key, certificate and sockets live; mode 700, yours; at most 80 bytes, and short enough for `<BG_DIR>/<node>` plus 17 to fit a socket path (103 bytes on macOS, 107 on Linux), which `run` checks |
 | `BG_SESSION` | `CLAUDE_CODE_SESSION_ID` if set, else none | An agent session's ID; not needed by hand; its first 8 characters (letters, digits, `-`, `_`) give the session its own default `BG_DIR`; set and empty, no session (environment only) |
 | `BG_MAX_LOGINS` | `3` | New root logins per node per certificate before `run` refuses |
@@ -565,8 +565,9 @@ restrict,from="198.51.100.5",command="/usr/local/sbin/pvebreakglass sign --relay
 
 The relay runs `ssh root@<node> "by=<name>@<client address> sign <code> <key type> <key>"` and passes the
 certificate back; on the client, `BG_SIGN_VIA=<relay>` makes `bg.sh` run `ssh <relay> sign <code> <key type> <key>`
-instead of asking a node. The key type is the one in the client's public key (`ssh-ed25519`, unless the client sets
-`BG_KEY_TYPE`): a relay that only passes on `ssh-ed25519` needs changing before its clients use another.
+instead of asking a node. The key type is the one in the client's public key: `ecdsa-sha2-nistp384`, unless the client
+sets `BG_KEY_TYPE`, and `ssh-ed25519` from a client older than 0.8.0. A relay that only passes on `ssh-ed25519` needs
+changing before its clients move to 0.8.0; or set `BG_KEY_TYPE=ed25519` on a 0.8.0 client until the relay is changed.
 
 The node trusts `by=` as given (the relay saw the client's real address), so a relay key must be pinned to the relay
 with `from=`, and `by=` is refused from any key without `--relay`. The certificate is still tied to the client's
@@ -647,7 +648,8 @@ time only while its certificate lasts.
 - **CA:** `install --create-ca` makes `rsa`, or the `--ca-type` you give. `mldsa87-p384` or `mldsa44-ed25519` is
   better once every node's sshd takes it. A cluster's CA is never changed by an upgrade; replacing it is [Rotate the
   CA](#rotate-the-ca).
-- **Throwaway key:** `BG_KEY_TYPE` on the client. Upgrade every node (and a relay) before setting it.
+- **Throwaway key:** `bg.sh` makes `ecdsa-p384`, or the `BG_KEY_TYPE` you set (up to 0.7.0 it made `ed25519`). Every
+  type but `ed25519` needs 0.7.0 or later on every node, and a relay that passes it on.
 
 **What refuses a type that won't work.** `install` asks this node's sshd which CA signatures it accepts for root
 (`CASignatureAlgorithms`, from each address it checks) before it makes a CA or trusts one, and changes nothing if the
@@ -956,7 +958,7 @@ How the code on main behaves today:
   `pvebreakglass status` shows a second CA for as long as there is one, and says so if it was left over with no first
   one (`install --create-ca` and `setup.sh --create-ca` then refuse, before anything is changed). That exposure
   is the price of never being without a way in while the CA changes; rotating [at once](#at-once) has no overlap.
-- **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key Ed25519 by default, and a CA made by
+- **Not post-quantum unless you choose it.** A new CA is RSA and a throwaway key P-384 by default, and a CA made by
   release 0.6.0 or earlier is Ed25519: all classical, as are the client keys and the nodes' own SSH host keys unless
   you make those of a newer type. The CA is the one that lasts and that signs for root. The hybrids need OpenSSH 10.6
   or later on every node ([Key types](#key-types)).
@@ -1017,8 +1019,12 @@ a `CASignatureAlgorithms` line in its config leaves the type out. Nothing was ch
 `pvebreakglass status`, list the types it takes: create the CA with one of those, or upgrade that node's OpenSSH
 ([Key types](#key-types)).
 
-**"this node's sshd doesn't accept a certificate for a ... key".** The same for `BG_KEY_TYPE`: the code isn't spent;
-use another type.
+**"this node's sshd doesn't accept a certificate for a ... key".** The same for the throwaway key: the code isn't
+spent; set `BG_KEY_TYPE` to another type.
+
+**"usage: sign <6-digit code> ssh-ed25519 <base64 key>".** The node runs a release older than 0.7.0, which takes only
+Ed25519 keys, and `bg.sh` from 0.8.0 on makes P-384 ones. The code isn't spent: sign with `BG_KEY_TYPE=ed25519`, then
+upgrade the nodes ([Upgrading](#upgrading)).
 
 **The certificate is refused at login** (`Permission denied (publickey)`):
 
@@ -1026,7 +1032,8 @@ use another type.
   or a different route. The certificate works only from the address that asked.
 - The certificate has expired (`bg.sh status`), or the CA was rotated since.
 - The node isn't set up, or trusts another CA, or not yet the new one of a rotation: `pvebreakglass status` on it.
-- That node's sshd doesn't accept `BG_KEY_TYPE`'s type: `sign` asks only the node that signs. Use another type.
+- That node's sshd doesn't accept the throwaway key's type (`BG_KEY_TYPE`): `sign` asks only the node that signs. Use
+  another type.
 - An RSA CA or throwaway key is smaller than that node's `RequiredRSASize`, if its sshd config raises that above the
   4096 bits made here. Neither `install` nor `sign` checks it.
 - Root may not log in by key on that node (`PermitRootLogin`): run `pvebreakglass install` again, which checks.
@@ -1062,7 +1069,8 @@ bg.sh sign
 
 `bg.sh dir` needs the client from 0.3.0 on: put the new release's `client/bg.sh` in place of yours first. With an
 older client, the key is `"${BG_DIR:-${TMPDIR:-/tmp}/pvebreakglass-$(id -u)}/k"`, or `k` in the `BG_DIR` your
-client config sets, if it sets one.
+client config sets, if it sets one. While the nodes run a release older than 0.7.0, the client from 0.8.0 on must sign
+with `BG_KEY_TYPE=ed25519 bg.sh sign`.
 
 Each of its logins is a root login with the certificate, announced like any other. By hand: copy the new release's
 `bin/pvebreakglass` to every node and install it as in [Manual setup, step
@@ -1072,6 +1080,17 @@ restarts the login watcher, which otherwise keeps running the old code until the
 shows the new version. Keep the nodes on the same release. Anything else a release needs is in its entry here, newest
 first.
 
+- **0.8.0:** `bg.sh` makes a P-384 throwaway key by default, not an Ed25519 one ([Key types](#key-types) says why).
+  `bin/pvebreakglass` is unchanged apart from the version, so nodes on 0.7.0 need nothing. Not yet tried through
+  `bg.sh` on a Proxmox VE node: P-384 client keys worked on one when a script asked for them ([Tested
+  with](#tested-with)). What to do:
+  - **Upgrade every node to 0.7.0 or later before the client.** An older node refuses a P-384 key, though without
+    spending the code. To upgrade such nodes with the new client, sign with `BG_KEY_TYPE=ed25519`.
+  - **Change a relay that only passes on `ssh-ed25519` before the client too** ([A relay](#a-relay-optional)): the key
+    type it's given is now `ecdsa-sha2-nistp384`.
+  - **To go back,** set `BG_KEY_TYPE=ed25519`, in the client's config file or the environment. For a client that
+    already sets `BG_KEY_TYPE`, nothing changes.
+  - **If you check release tags,** this is the first release signed with the RSA-4096 key ([Install](#install)).
 - **0.7.0:** other key types than Ed25519, for the CA and for the throwaway key ([Key types](#key-types)), a CA
   rotation [with an overlap](#with-an-overlap), and the key that signs releases after 0.7.0.
   Nothing changes for a cluster already set up: its CA is kept, sshd isn't reloaded, and `bg.sh` still makes Ed25519

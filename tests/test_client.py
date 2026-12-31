@@ -258,11 +258,11 @@ class Session(unittest.TestCase):
     def test_through_a_relay(self):
         self.ok("sign", "123456", BG_SIGN_VIA="relay")
         self.assertEqual([(c["dest"], c["cmd"][:3]) for c in self.log()],
-                         [("relay", ["sign", "123456", "ssh-ed25519"])])
+                         [("relay", ["sign", "123456", "ecdsa-sha2-nistp384"])])
 
     def test_the_key_type(self):
         conf = pathlib.Path(self.tmp, "client")
-        for kind, word in ((None, "ssh-ed25519"), ("ed25519", "ssh-ed25519"), ("rsa", "ssh-rsa"),
+        for kind, word in ((None, "ecdsa-sha2-nistp384"), ("ed25519", "ssh-ed25519"), ("rsa", "ssh-rsa"),
                            ("ecdsa-p384", "ecdsa-sha2-nistp384"), ("mldsa44-ed25519", "ssh-mldsa44-ed25519"),
                            ("mldsa87-p384", "ssh-mldsa87-p384")):
             with self.subTest(kind=kind):
