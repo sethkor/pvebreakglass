@@ -26,6 +26,8 @@ class FakeSystem:
         self.before = None   # PermitRootLogin while the key-only drop-in isn't there yet
         self.signs, self.mixed_case = SIGNS_10_0, False
         self.journal_end = "s=1;i=5"   # the last line's position, None for an empty journal, or what journalctl raises
+        self.starts = 0   # the watcher's, as systemd counts them: it refuses a sixth within 10 s
+        self.reset_rc = 0
         self.positions = []   # the watcher's saved one at each reload of sshd and restart of the watcher
 
     def __call__(self, cmd, **kw):
@@ -34,7 +36,14 @@ class FakeSystem:
         if cmd in (["systemctl", "reload", "ssh"], ["systemctl", "restart", pbg.UNIT]):
             f = pathlib.Path(self.cfg.watch_cursor)
             self.positions.append((cmd[1], f.read_text().strip() if f.exists() else None))
-        if cmd[:2] == ["sshd", "-t"]:
+        if cmd == ["systemctl", "restart", pbg.UNIT]:
+            self.starts += 1
+            rc = int(self.starts > 5)
+        elif cmd == ["systemctl", "reset-failed", pbg.UNIT]:
+            rc = self.reset_rc
+            if rc == 0:
+                self.starts = 0
+        elif cmd[:2] == ["sshd", "-t"]:
             rc = self.sshd_t_rc
         elif cmd[:2] == ["sshd", "-T"]:
             out = (f"trustedusercakeys {self.cfg.sshd_dir}/pvebreakglass-ca.pub\npermitrootlogin without-password\n"
@@ -123,6 +132,20 @@ class InstallTest(unittest.TestCase):
         self.sys.journal_end = "s=1;i=9"
         pbg.install(self.cfg, [])
         self.assertEqual(self.sys.positions, [("restart", "s=1;i=7")])
+
+    def test_installs_in_quick_succession_all_start_the_watcher(self):
+        pbg.install(self.cfg, ["--create-ca"])
+        for _ in range(7):
+            pbg.install(self.cfg, [])
+        self.assertEqual(sum(c == ["systemctl", "restart", pbg.UNIT] for c in self.sys.calls), 8)
+
+    def test_a_watcher_that_doesnt_start_is_still_an_error(self):
+        """And a reset that fails (a unit systemd hasn't loaded) isn't one."""
+        self.sys.reset_rc = 1
+        pbg.install(self.cfg, ["--create-ca"])
+        self.sys.starts = 5
+        with self.assertRaisesRegex(pbg.SetupError, "didn't start"):
+            pbg.install(self.cfg, [])
 
     def test_no_position_to_save_doesnt_stop_install(self):
         """An empty journal, no journalctl, or a slow one: the watcher is started all the same, and looks itself."""
