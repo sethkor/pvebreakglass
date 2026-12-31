@@ -545,7 +545,7 @@ class ServeTest(unittest.TestCase):
         def run(argv, **kw):
             has = any(a.startswith("--cursor=") for a in argv)
             return mock.Mock(returncode=probe if has else 0, stdout=self.entry(newest, "x") if newest else "")
-        with mock.patch.object(pbg, "ca_fingerprint", return_value=trusted), \
+        with mock.patch.object(pbg, "ca_fingerprints", return_value=set(trusted.split())), \
                 mock.patch.object(pbg.subprocess, "Popen", side_effect=popen), \
                 mock.patch.object(pbg, "_run", side_effect=run), \
                 mock.patch.object(pbg.Run, "post", lambda r, icon, text: posts.append(text)), \
@@ -575,7 +575,10 @@ class ServeTest(unittest.TestCase):
         other = posts(self.LOGIN, trusted="SHA256:zzz")
         self.assertEqual(len(other), 1)
         self.assertIn("not the CA this node trusts", other[0])
-        unread = posts(self.LOGIN, trusted=None)       # e.g. the CA file can't be read: still announced
+        for both in ("SHA256:def SHA256:new", "SHA256:new SHA256:def"):   # a rotation: sshd trusts two
+            self.assertEqual(posts(self.LOGIN, trusted=both), [self.SAID])
+        self.assertIn("not the CA this node trusts", posts(self.LOGIN, trusted="SHA256:new SHA256:zzz")[0])
+        unread = posts(self.LOGIN, trusted="")     # e.g. the CA file can't be read: still announced
         self.assertEqual(len(unread), 1)
         self.assertIn("couldn't be read", unread[0])
         self.assertEqual(posts("Invalid user " + self.LOGIN), [])
@@ -771,6 +774,23 @@ class SignTest(unittest.TestCase):
                 with self.subTest(kind=kind):
                     self.assertIn("CERT", self.sign("alice@192.0.2.10", pub=pub))
             self.assertEqual(effective.call_count, len(KEYS) - 1)
+
+    def test_the_ca_chosen_signs(self):
+        """`ca`, unless ca-signs-with says new and ca-new is really there."""
+        def signer():
+            for f in (self.cfg.shared_state, self.cfg.local_state):
+                pathlib.Path(f).unlink(missing_ok=True)
+            self.sign("alice@192.0.2.10")
+            return self.calls[-1][self.calls[-1].index("-s") + 1]
+        self.assertEqual(signer(), self.cfg.ca)
+        pathlib.Path(self.cfg.new_ca).write_text("not really a key either")
+        self.assertEqual(signer(), self.cfg.ca)
+        for says, ca in (("new\n", self.cfg.new_ca), ("old\n", self.cfg.ca), ("", self.cfg.ca)):
+            pathlib.Path(self.cfg.signs_with).write_text(says)
+            self.assertEqual(signer(), ca, says)
+        pathlib.Path(self.cfg.signs_with).write_text("new\n")
+        pathlib.Path(self.cfg.new_ca).unlink()
+        self.assertEqual(signer(), self.cfg.ca)
 
     def test_a_small_rsa_key_is_refused_before_the_code_is_spent(self):
         with self.assertRaises(SystemExit) as e:

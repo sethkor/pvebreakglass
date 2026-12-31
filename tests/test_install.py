@@ -51,8 +51,10 @@ class FakeSystem:
         elif cmd[:2] == ["ssh-keygen", "-q"]:   # making the CA
             f, how = cmd[cmd.index("-f") + 1], tuple(cmd[2:cmd.index("-N")])
             made = next(name for name, t in pbg.KEY_TYPES.items() if t.make == how)
-            pathlib.Path(f).write_text("PRIVATE\n")
+            pathlib.Path(f).write_text(f"PRIVATE {made}\n")
             pathlib.Path(f + ".pub").write_text(KEYS[made] + " pvebreakglass-ca\n")
+        elif cmd[:2] == ["ssh-keygen", "-y"]:
+            out = KEYS[pathlib.Path(cmd[-1]).read_text().split()[1]] + "\n"
         elif cmd[:2] == ["ssh-keygen", "-lf"]:
             out = "256 SHA256:fingerprint pvebreakglass-ca (ED25519)\n"
         return mock.Mock(returncode=rc, stdout=out, stderr="")
@@ -70,7 +72,7 @@ class InstallTest(unittest.TestCase):
                   mock.patch.object(pbg, "BIN", str(bin_)), mock.patch("builtins.print")):
             p.start()
             self.addCleanup(p.stop)
-        self.files = pbg.sshd_files(self.cfg, CA_PUB)
+        self.files = pbg.sshd_files(self.cfg, [CA_PUB])
 
     def read(self, p):
         return pathlib.Path(p).read_text() if pathlib.Path(p).exists() else None
@@ -82,7 +84,7 @@ class InstallTest(unittest.TestCase):
 
     def test_fresh_install(self):
         pbg.install(self.cfg, ["--create-ca"])
-        self.assertEqual(self.read(self.cfg.ca), "PRIVATE\n")
+        self.assertEqual(self.read(self.cfg.ca), "PRIVATE rsa\n")
         for p, want in self.files.items():
             self.assertEqual(self.read(p), want, p)
         self.assertIn("TrustedUserCAKeys", self.read(f"{self.cfg.sshd_dir}/sshd_config.d/pvebreakglass-ca.conf"))
@@ -160,7 +162,7 @@ class InstallTest(unittest.TestCase):
     def test_an_ed25519_ca_from_before_is_kept(self):
         """A cluster set up by an earlier release: the same files as that release wrote, and nothing reloaded."""
         self.existing_ca(KEYS["ed25519"])
-        for p, want in pbg.sshd_files(self.cfg, KEYS["ed25519"]).items():
+        for p, want in pbg.sshd_files(self.cfg, [KEYS["ed25519"]]).items():
             pathlib.Path(p).parent.mkdir(parents=True, exist_ok=True)
             pathlib.Path(p).write_text(want)
         self.assertEqual(self.read(f"{self.cfg.sshd_dir}/pvebreakglass-ca.pub"),
@@ -250,6 +252,157 @@ class InstallTest(unittest.TestCase):
 
 
 
+class RotateTest(unittest.TestCase):
+    """The CA rotated with an overlap: --new-ca, --sign-with, --drop-ca, on one node, and plain install on another."""
+
+    read = InstallTest.read
+
+    def setUp(self):
+        InstallTest.setUp(self)
+        pbg.install(self.cfg, ["--create-ca", "--ca-type", "ed25519"])
+        self.trust = f"{self.cfg.sshd_dir}/pvebreakglass-ca.pub"
+        self.sys.calls.clear()
+
+    def trusted(self):
+        """The types of the CAs sshd trusts, in the file's order."""
+        return [pbg.ca_kind(" ".join(s.split()[:2])) for s in self.read(self.trust).splitlines()]
+
+    def signs(self):
+        """The type of the CA key that signs."""
+        return self.read(pbg.signing_ca(self.cfg)).split()[1]
+
+    def test_the_whole_rotation(self):
+        pbg.install(self.cfg, ["--new-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519", "rsa"], "ed25519"))
+        self.assertIn(["systemctl", "reload", "ssh"], self.sys.calls)
+        self.sys.calls.clear()
+        pbg.install(self.cfg, [])   # as on another node: it trusts both too
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519", "rsa"], "ed25519"))
+        for word, signs in (("new", "rsa"), ("old", "ed25519"), ("old", "ed25519"), ("new", "rsa"), ("new", "rsa")):
+            pbg.install(self.cfg, ["--sign-with", word])
+            self.assertEqual((self.trusted(), self.signs()), (["ed25519", "rsa"], signs))
+        self.assertNotIn(["systemctl", "reload", "ssh"], self.sys.calls)   # which one signs is no change for sshd
+        pbg.install(self.cfg, ["--drop-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+        self.assertIn(["systemctl", "reload", "ssh"], self.sys.calls)
+        self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+        self.assertEqual(self.read(self.cfg.ca + ".pub"), KEYS["rsa"] + " pvebreakglass-ca\n")
+
+    def test_backing_out_keeps_the_old_ca(self):
+        pbg.install(self.cfg, ["--new-ca", "--ca-type", "ecdsa-p384"])
+        pbg.install(self.cfg, ["--drop-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519"], "ed25519"))
+        self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+
+    def test_a_drop_cut_off_at_any_step(self):
+        """The new CA signs throughout, plain install trusts it, and running --drop-ca again finishes if there's
+        anything left to do."""
+        real = {n: getattr(os, n) for n in ("replace", "unlink")}
+        for stop in range(3):   # before the rename, then before unlinking ca-new.pub, then ca-signs-with
+            with self.subTest(stop=stop):
+                for f in os.listdir(self.cfg.priv_dir):
+                    os.unlink(f"{self.cfg.priv_dir}/{f}")
+                for opts in (["--create-ca", "--ca-type", "ed25519"], ["--new-ca"], ["--sign-with", "new"]):
+                    pbg.install(self.cfg, opts)
+                done = []
+
+                def step(name, done=done, stop=stop):
+                    def run(*args):
+                        if str(args[0]).startswith(self.cfg.priv_dir):
+                            if len(done) == stop:
+                                raise OSError("cut off")
+                            done.append(args)
+                        return real[name](*args)
+                    return run
+                with mock.patch.object(pbg.os, "replace", step("replace")), \
+                        mock.patch.object(pbg.os, "unlink", step("unlink")), \
+                        self.assertRaisesRegex(OSError, "cut off"):
+                    pbg.install(self.cfg, ["--drop-ca"])
+                self.assertEqual(self.signs(), "rsa")
+                pbg.install(self.cfg, [])
+                self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+                pbg.install(self.cfg, ["--drop-ca"])
+                self.assertEqual((self.trusted(), self.signs()), (["rsa"], "rsa"))
+                self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+
+    def test_a_leftover_choice_doesnt_make_a_new_ca_sign(self):
+        pathlib.Path(self.cfg.signs_with).write_text("new\n")
+        pbg.install(self.cfg, ["--new-ca"])
+        self.assertEqual(self.signs(), "ed25519")
+
+    def test_refused_and_nothing_changed(self):
+        before = self.read(self.trust)
+        for opts, says in ((["--sign-with", "new"], "one CA only"), (["--sign-with", "old"], "one CA only"),
+                           (["--drop-ca"], "one CA only"),
+                           (["--new-ca", "--ca-type", "mldsa44-ed25519"], "doesn't take certificates from a CA")):
+            with self.subTest(opts=opts), self.assertRaisesRegex(pbg.SetupError, says):
+                pbg.install(self.cfg, opts)
+            self.assertEqual(sorted(os.listdir(self.cfg.priv_dir)), ["ca", "ca.pub"])
+            self.assertEqual(self.read(self.trust), before)
+        pbg.install(self.cfg, ["--new-ca"])
+        with self.assertRaisesRegex(pbg.SetupError, "finish that rotation first"):
+            pbg.install(self.cfg, ["--new-ca"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519", "rsa"], "ed25519"))
+        for opts in (["--sign-with"], ["--sign-with", "both"], ["--drop-ca", "old"], ["--new-ca", "rsa"],
+                     ["--new-ca", "--create-ca"], ["--sign-with", "new", "--drop-ca"]):
+            with self.subTest(opts=opts), self.assertRaises(SystemExit):
+                pbg.install(self.cfg, opts)
+
+    def test_without_a_first_ca(self):
+        for f in (self.cfg.ca, self.cfg.ca + ".pub"):
+            os.unlink(f)
+        with self.assertRaisesRegex(pbg.SetupError, "--create-ca"):
+            pbg.install(self.cfg, ["--new-ca"])
+        self.assertEqual(os.listdir(self.cfg.priv_dir), [])
+        pathlib.Path(self.cfg.new_ca).write_text("PRIVATE rsa\n")   # it would be trusted beside the one made now
+        with self.assertRaisesRegex(pbg.SetupError, "move it away first"):
+            pbg.install(self.cfg, ["--create-ca"])
+        self.assertFalse(pathlib.Path(self.cfg.ca).exists())
+
+    def test_a_node_whose_sshd_doesnt_take_the_second(self):
+        """Its sshd is left as it was, and the second can't be made the one that signs from there."""
+        self.sys.signs = SIGNS_10_7
+        pbg.install(self.cfg, ["--new-ca", "--ca-type", "mldsa87-p384"])
+        self.sys.signs = SIGNS_10_0
+        before = self.read(self.trust)
+        for opts in ([], ["--sign-with", "new"]):
+            with self.assertRaisesRegex(pbg.SetupError, "of type mldsa87-p384"):
+                pbg.install(self.cfg, opts)
+        self.assertEqual((self.read(self.trust), self.signs()), (before, "ed25519"))
+        pbg.install(self.cfg, ["--drop-ca"])   # backing out works there
+        self.assertEqual(self.trusted(), ["ed25519"])
+
+    def test_sign_with_waits_for_this_nodes_sshd(self):
+        pbg.install(self.cfg, ["--new-ca"])
+        pathlib.Path(self.trust).write_text(KEYS["ed25519"] + " pvebreakglass-ca\n")   # not trusted here yet
+        self.sys.reload_rc = 1
+        with self.assertRaisesRegex(pbg.SetupError, "put back"):
+            pbg.install(self.cfg, ["--sign-with", "new"])
+        self.assertEqual((self.trusted(), self.signs()), (["ed25519"], "ed25519"))
+
+    def test_status(self):
+        def said():
+            out = []
+            with mock.patch("builtins.print", side_effect=lambda *a, **kw: out.append(a[0])):
+                pbg.status(self.cfg)
+            return [s for s in out if s.startswith(("CA type:", "Second CA type:", "sshd trust:"))]
+        self.assertEqual(said(), ["CA type: ed25519", "sshd trust: this CA"])
+        pbg.install(self.cfg, ["--new-ca"])
+        self.assertEqual(said(), ["CA type: ed25519", "Second CA type: rsa", "sshd trust: this CA and the second"])
+        pbg.install(self.cfg, ["--sign-with", "new"])
+        self.assertEqual(said(), ["Second CA type: ed25519", "CA type: rsa", "sshd trust: this CA and the second"])
+        pathlib.Path(self.trust).write_text(KEYS["ed25519"] + " pvebreakglass-ca\n")
+        self.assertEqual(said()[-1], "sshd trust: a DIFFERENT key (run install)")
+
+    def test_fingerprints_of_both(self):
+        out = "256 SHA256:one pvebreakglass-ca (ED25519)\n4096 SHA256:two pvebreakglass-ca (RSA)\n"
+        for stdout, want in ((out, {"SHA256:one", "SHA256:two"}), ("", set()), ("x is not a public key file\n", set())):
+            with mock.patch.object(pbg, "_run", return_value=mock.Mock(stdout=stdout)):
+                self.assertEqual(pbg.ca_fingerprints(self.cfg), want)
+        with mock.patch.object(pbg, "_run", side_effect=OSError):
+            self.assertEqual(pbg.ca_fingerprints(self.cfg), set())
+
+
 class RootLoginTest(unittest.TestCase):
     """The key-only drop-in never widens a stricter PermitRootLogin, and certificates need root allowed by key."""
 
@@ -260,7 +413,7 @@ class RootLoginTest(unittest.TestCase):
         for v in ("no", "forced-commands-only"):
             self.sys.before = v
             with self.assertRaises(pbg.SetupError) as e:
-                pbg.install_sshd(self.cfg, CA_PUB)
+                pbg.install_sshd(self.cfg, [CA_PUB])
             self.assertIn(f"PermitRootLogin is {v}", str(e.exception))
             for p in self.files:
                 self.assertIsNone(self.read(p), p)
@@ -283,7 +436,7 @@ class RootLoginTest(unittest.TestCase):
                 return mock.Mock(returncode=0, stdout="192.0.2.5 ssh-ed25519 AAAA\n", stderr="")
             return real(cmd, **kw)
         with mock.patch.object(pbg, "_run", fake):
-            pbg.install_sshd(self.cfg, CA_PUB)
+            pbg.install_sshd(self.cfg, [CA_PUB])
         self.assertIn(["ssh-keyscan", "-T", "5", "192.0.2.5"], calls)
 
 

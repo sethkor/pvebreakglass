@@ -9,6 +9,9 @@ login made with one is logged and announced. Runs as root on every node; Python 
   pvebreakglass install [--create-ca [--ca-type TYPE]]
                                          set this node up: the CA (created only with --create-ca, on one node,
                                          once), sshd trusting it for root, key-only root, the login watcher
+  pvebreakglass install --new-ca [--ca-type TYPE] | --sign-with new|old | --drop-ca
+                                         rotate the CA with an overlap: a second CA, trusted too; which one signs;
+                                         then keep only the one that signs. Each also sets this node up, as above
   pvebreakglass status                   what is set up on this node, and the code state
   pvebreakglass watch-root               follow sshd's journal, announce every certificate login (the unit)
   pvebreakglass sign [--as NAME|--relay] only as an SSH forced command (root's authorized_keys): the client sends
@@ -139,6 +142,14 @@ class Config:
     @property
     def ca(self):
         return f"{self.priv_dir}/ca"
+
+    @property
+    def new_ca(self):   # only while the CA is being rotated (install --new-ca to --drop-ca)
+        return f"{self.priv_dir}/ca-new"
+
+    @property
+    def signs_with(self):   # holds "new" once ca-new signs
+        return f"{self.priv_dir}/ca-signs-with"
 
     @property
     def totp_file(self):
@@ -545,10 +556,16 @@ def client_address(cfg, who):
     return ip
 
 
+def signing_ca(cfg):
+    """The CA that signs: `ca`, or during a rotation `ca-new` once `install --sign-with new` has chosen it."""
+    chosen = (_read(cfg.signs_with) or "").strip() == "new" and has_ca(cfg.new_ca)
+    return cfg.new_ca if chosen else cfg.ca
+
+
 def cert_args(cfg, kid, serial, ip, pub):
     """ssh-keygen's arguments for the root certificate: principal root, from 5 min back to CERT_MINUTES ahead, no
     forwarding of any kind and no user rc (clear, then permit-pty only), usable from the one address only."""
-    return ["ssh-keygen", "-q", "-s", cfg.ca, "-I", kid, "-n", PRINCIPAL, "-z", str(serial),
+    return ["ssh-keygen", "-q", "-s", signing_ca(cfg), "-I", kid, "-n", PRINCIPAL, "-z", str(serial),
             "-V", f"-5m:+{cfg.cert_minutes}m", "-O", "clear", "-O", "permit-pty",
             "-O", f"source-address={ip}/{ip.max_prefixlen}", pub]
 
@@ -567,7 +584,7 @@ def sign(r, rest):
     if isinstance(ip, str):
         r.refuse(ip)
     r.totp_secret()   # refuses before the code is looked at if there's none
-    if not os.path.exists(cfg.ca):
+    if not os.path.exists(signing_ca(cfg)):
         r.refuse("no CA key: run `pvebreakglass install --create-ca` on one node")
     # A type this node's sshd may not know is refused before the code is spent (another node's sshd isn't asked)
     if kind != "ed25519" and not set(KEY_TYPES[kind].logs_in) & algorithms(effective(ip), "pubkeyacceptedalgorithms"):
@@ -727,14 +744,14 @@ def login_pattern(cfg):
                       + re.escape(cfg.key_id_prefix) + r":\S+) \(serial (\d+)\) CA \S+ (SHA256:\S+)\Z")
 
 
-def ca_fingerprint(cfg):
-    """The fingerprint of the CA sshd trusts here (its local copy, which works without pmxcfs), as sshd logs it,
-    or None."""
+def ca_fingerprints(cfg):
+    """The fingerprints of the CAs sshd trusts here (its local copy, which works without pmxcfs), as sshd logs them:
+    one, or two during a rotation; empty if they can't be read."""
     try:
-        fp = _run(["ssh-keygen", "-lf", f"{cfg.sshd_dir}/pvebreakglass-ca.pub"]).stdout.split()
+        lines = _run(["ssh-keygen", "-lf", f"{cfg.sshd_dir}/pvebreakglass-ca.pub"]).stdout.splitlines()
     except OSError:
-        return None
-    return fp[1] if len(fp) > 1 and fp[1].startswith("SHA256:") else None
+        return set()
+    return {w[1] for w in map(str.split, lines) if len(w) > 1 and w[1].startswith("SHA256:")}
 
 
 JOURNAL = ["journalctl", "-q", "-o", "json", "--output-fields=MESSAGE"]   # one entry a line, with its __CURSOR
@@ -785,14 +802,14 @@ def watch_from(r):
 def watch_root(cfg):
     """Every login made with one of these certificates, announced. sshd's journal has each one too (key ID).
     Only root's sshd lines (_UID=0: a local user can name a process sshd-session, but can't log as root), only a
-    whole line that is a certificate login for root. Always announced: a CA other than the one sshd trusts here
-    (or one that can't be read) is named in the announcement, never a reason to stay quiet.
+    whole line that is a certificate login for root. Always announced: a CA other than one sshd trusts here
+    (or if those can't be read) is named in the announcement, never a reason to stay quiet.
 
     It picks up where it stopped (watch_from): first the logins since then, then it follows. The position is saved
     after each announcement, so being killed in between announces that login twice rather than never, and once it has
     caught up, at the last line read, so the lines before that aren't read again."""
     r = Run(cfg, "sshd")
-    ca = ca_fingerprint(cfg)
+    cas = ca_fingerprints(cfg)
     last = watch_from(r)
     # Two passes, as -f alone shows only the current boot (systemd 255 and 257), and a login just before a reboot counts
     # too. --cursor shows its entry again (skipped here); not --after-cursor, which systemd 252 lets skip one entry too
@@ -808,10 +825,10 @@ def watch_root(cfg):
             m = login_pattern(cfg).match(text) if isinstance(text, str) else None   # bytes aren't one of these lines
             if not m or cursor == last:
                 continue
-            if m.group(5) != ca:
-                ca = ca_fingerprint(cfg)   # the CA may have been rotated since the watcher started
+            if m.group(5) not in cas:
+                cas = ca_fingerprints(cfg)   # the CA may have been rotated since the watcher started
             r.post("\U0001F511", f"login as {m.group(1)} from {m.group(2)} with break-glass certificate {m.group(3)}"
-                                  + login_note(m.group(5), ca, str(e.get("__REALTIME_TIMESTAMP") or "")))
+                                  + login_note(m.group(5), cas, str(e.get("__REALTIME_TIMESTAMP") or "")))
             if CURSOR.match(cursor):
                 last = cursor
                 save_cursor(r, cursor)
@@ -824,11 +841,11 @@ def watch_root(cfg):
     sys.exit(f"journalctl ended ({rc})")
 
 
-def login_note(signed_by, ca, when):
-    """What an announced login adds: a CA other than this node's (`ca`, None if unreadable), and its time if it was
+def login_note(signed_by, cas, when):
+    """What an announced login adds: a CA other than this node's (`cas`, empty if unreadable), and its time if it was
     over a minute ago (`when`, in microseconds): the watcher was stopped, or an earlier announcement was slow."""
-    note = "" if signed_by == ca else f" (signed by {signed_by}, not the CA this node trusts: check sshd's " \
-        "TrustedUserCAKeys)" if ca else f" (signed by {signed_by}; this node's CA couldn't be read)"
+    note = "" if signed_by in cas else f" (signed by {signed_by}, not the CA this node trusts: check sshd's " \
+        "TrustedUserCAKeys)" if cas else f" (signed by {signed_by}; this node's CA couldn't be read)"
     if re.match(r"^[0-9]{1,17}\Z", when) and time.time() - int(when) / 1e6 > 60:
         note += time.strftime(" (at %Y-%m-%d %H:%M, announced late)", time.localtime(int(when) / 1e6))
     return note
@@ -848,21 +865,33 @@ def _read(path):
         return None
 
 
+def fingerprint(ca):
+    """A CA's fingerprint, or "?"."""
+    fp = _run(["ssh-keygen", "-lf", ca + ".pub"]).stdout.split()
+    return fp[1] if len(fp) > 1 else "?"
+
+
 def status(cfg):
     print(f"pvebreakglass {VERSION} on {os.uname().nodename}")
     print(f"clients: {' '.join(map(str, cfg.client_nets))}; certificates {cfg.cert_minutes} min; lockout "
           f"{cfg.max_fails} wrong codes in {cfg.fail_window // 60} min")
     print("authenticator: " + ("enrolled" if os.path.exists(cfg.totp_file) else "NOT enrolled (pvebreakglass enrol)"))
-    pub = (_read(cfg.ca + ".pub") or "").split()[:2]
-    if pub:
-        fp = _run(["ssh-keygen", "-lf", cfg.ca + ".pub"]).stdout.split()
-        print(f"CA: {fp[1] if len(fp) > 1 else '?'}")
-        print(f"CA type: {(key_type(*pub) if len(pub) == 2 else None) or 'not one it takes'}")
-    else:
-        print("CA: none (pvebreakglass install --create-ca, on one node)")
-    trusted = (_read(f"{cfg.sshd_dir}/pvebreakglass-ca.pub") or "").split()[:2]
-    print("sshd trust: " + ("this CA" if pub and trusted == pub else "a DIFFERENT key (run install)" if trusted
-                            else "not installed (run install)"))
+    signs = signing_ca(cfg)
+    want = []   # what sshd's copy should hold, in install's order
+    for ca in (cfg.ca, cfg.new_ca):
+        pub = (_read(ca + ".pub") or "").split()[:2]
+        if not pub or not os.path.exists(ca):
+            if ca == signs:
+                print("CA: none (pvebreakglass install --create-ca, on one node)")
+            continue
+        want += [pub] if pub not in want else []
+        name, note = ("CA", "") if ca == signs else ("Second CA", ", trusted too, doesn't sign (a rotation)")
+        print(f"{name}: {fingerprint(ca)}{note}")
+        print(f"{name} type: {(key_type(*pub) if len(pub) == 2 else None) or 'not one it takes'}")
+    copy = (_read(f"{cfg.sshd_dir}/pvebreakglass-ca.pub") or "").splitlines()
+    trusted = [s.split()[:2] for s in copy if s.strip()]
+    print("sshd trust: " + ("this CA" + (" and the second" if len(want) > 1 else "") if want and trusted == want
+                            else "a DIFFERENT key (run install)" if trusted else "not installed (run install)"))
     try:
         print("CA types sshd takes: " + (" ".join(ca_types(cfg)) or "none"))
     except (SetupError, OSError, subprocess.SubprocessError) as e:   # status goes on: it's what you'd look at
@@ -906,11 +935,11 @@ def check_ca_type(cfg, kind):
                          f"it takes: {', '.join(taken) or 'none of the types here'}): nothing changed")
 
 
-def ensure_ca(cfg, create, kind=None):
-    """The CA's public key ("<type> <base64>"), of a type this node's sshd takes; the pair is made only with create
-    (one node, once), of the type `kind` (default CA_TYPE)."""
-    ca, made = cfg.ca, False
-    if not (os.path.exists(ca) and os.path.getsize(ca) > 0):
+def ensure_ca(cfg, ca, create, kind=None):
+    """The public key ("<type> <base64>") of the CA in the file `ca`, of a type this node's sshd takes; the pair is
+    made only with create (one node, once), of the type `kind` (default CA_TYPE)."""
+    made = False
+    if not has_ca(ca):
         if not create:
             raise SetupError(f"no CA in {ca}: run `pvebreakglass install --create-ca` on one node first (once)")
         check_ca_type(cfg, kind or CA_TYPE)
@@ -941,20 +970,42 @@ def ensure_ca(cfg, create, kind=None):
     return pub
 
 
+def has_ca(ca):
+    return os.path.exists(ca) and os.path.getsize(ca) > 0
+
+
+def unlink(*paths):
+    for p in paths:
+        if os.path.lexists(p):
+            os.unlink(p)
+
+
+def drop_ca(cfg):
+    """Ends a rotation: keeps only the CA that signs, as `ca`. Stopped at any step, `sign` still uses that CA, and
+    running it again finishes. Checks first that this node's sshd takes the one kept."""
+    keep = signing_ca(cfg)
+    pub = ensure_ca(cfg, keep, False)
+    if keep == cfg.new_ca:
+        write_private(cfg.ca + ".pub", f"{pub} {CA_COMMENT}\n")
+        os.replace(cfg.new_ca, cfg.ca)   # from here `ca` is the new one, and ca-signs-with means nothing
+    unlink(cfg.new_ca, cfg.new_ca + ".pub", cfg.signs_with)
+
+
 def ca_kind(pub):
     """The KEY_TYPES name of a public key given as "<type> <base64>", or None."""
     word, _, b64 = pub.partition(" ")
     return key_type(word, b64)
 
 
-def sshd_files(cfg, ca_pub):
-    """{path: wanted content, or None for no file}. The key-only drop-in is 00- so sshd reads it first: it keeps the
-    first value it reads, and Debian's sshd_config includes the drop-ins before its own settings."""
+def sshd_files(cfg, ca_pubs):
+    """{path: wanted content, or None for no file}, trusting the CAs whose public keys are ca_pubs. The key-only
+    drop-in is 00- so sshd reads it first: it keeps the first value it reads, and Debian's sshd_config includes the
+    drop-ins before its own settings."""
     pub = f"{cfg.sshd_dir}/pvebreakglass-ca.pub"
     key_only = ("# Managed by pvebreakglass install: root by key or certificate only, no passwords for anyone\n"
                 "PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n")
     return {
-        pub: f"{ca_pub} {CA_COMMENT}\n",
+        pub: "".join(f"{p} {CA_COMMENT}\n" for p in ca_pubs),
         f"{cfg.sshd_dir}/sshd_config.d/pvebreakglass-ca.conf":
             f"# Managed by pvebreakglass install: root may log in with a short-lived break-glass certificate\n"
             f"TrustedUserCAKeys {pub}\n",
@@ -1026,11 +1077,11 @@ def effective_ok(cfg, pub_path):
     return None
 
 
-def install_sshd(cfg, ca_pub):
+def install_sshd(cfg, ca_pubs):
     """Write the CA and drop-ins if they differ, check `sshd -t`, the effective settings, the reload and that sshd
     answers after it; on any failure put the previous files back and reload. A reload keeps existing sessions, and
     root's authorized_keys isn't touched, so key logins work whatever happens here. Returns what it did."""
-    want = sshd_files(cfg, ca_pub)
+    want = sshd_files(cfg, ca_pubs)
     pub_path = next(iter(want))
     if all(_read(p) == w for p, w in want.items()):
         err = effective_ok(cfg, pub_path)
@@ -1092,16 +1143,55 @@ def unit_text():
             f"ExecStart={BIN} watch-root\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=multi-user.target\n")
 
 
+INSTALL = "[--create-ca [--ca-type TYPE] | --new-ca [--ca-type TYPE] | --sign-with new|old | --drop-ca]"
+
+
+def install_options(opts):
+    """install's words as (what to do with the CA, the word it takes or None)."""
+    if opts in ([], ["--create-ca"], ["--new-ca"], ["--drop-ca"], ["--sign-with", "new"], ["--sign-with", "old"]):
+        return (*opts, None, None)[:2]
+    if len(opts) == 3 and opts[0] in ("--create-ca", "--new-ca") and opts[1] == "--ca-type" and opts[2] in KEY_TYPES:
+        return opts[0], opts[2]
+    sys.exit(f"usage: pvebreakglass install {INSTALL}; types: {', '.join(KEY_TYPES)}")
+
+
+def install_cas(cfg, what, word):
+    """Does what install's options say to the cluster's CAs (but --sign-with, which waits until sshd here trusts
+    both); returns the public keys sshd is to trust. `ca` comes first: sshd may stop at a line it can't read."""
+    second = has_ca(cfg.new_ca)
+    if what == "--create-ca" and second and not has_ca(cfg.ca):
+        raise SetupError(f"{cfg.new_ca} is there, from a rotation that wasn't finished, and would be trusted beside "
+                         "the CA made now: move it away first")
+    if what == "--drop-ca":
+        if not second and not os.path.lexists(cfg.signs_with):
+            raise SetupError("there's one CA only: nothing to drop")
+        drop_ca(cfg)
+        second = False
+    if what == "--sign-with" and not second:
+        raise SetupError("there's one CA only, and it signs: install --new-ca makes a second")
+    pubs = [ensure_ca(cfg, cfg.ca, what == "--create-ca", word if what == "--create-ca" else None)]
+    if what == "--new-ca":
+        if second:
+            raise SetupError(f"{cfg.new_ca} is there already: finish that rotation first (install --drop-ca keeps "
+                             "only the CA that signs)")
+        check_ca_type(cfg, word or CA_TYPE)
+        unlink(cfg.signs_with)   # left by a --drop-ca that was cut off: the new CA mustn't sign until it's chosen
+        second = True
+    if second:
+        pubs.append(ensure_ca(cfg, cfg.new_ca, what == "--new-ca", word if what == "--new-ca" else None))
+    return list(dict.fromkeys(pubs))
+
+
 def install(cfg, opts):
-    create, kind = opts[:1] == ["--create-ca"], None
-    if create and len(opts) == 3 and opts[1] == "--ca-type" and opts[2] in KEY_TYPES:
-        kind = opts[2]
-    elif opts not in ([], ["--create-ca"]):
-        sys.exit(f"usage: pvebreakglass install [--create-ca [--ca-type {'|'.join(KEY_TYPES)}]]")
+    what, word = install_options(opts)
     if not os.path.exists(BIN):
         raise SetupError(f"copy bin/pvebreakglass to {BIN} first (the unit and the forced command run it there)")
-    ca_pub = ensure_ca(cfg, create, kind)
-    done = install_sshd(cfg, ca_pub)
+    ca_pubs = install_cas(cfg, what, word)
+    done = install_sshd(cfg, ca_pubs)
+    if what == "--sign-with" and word == "new":
+        write_private(cfg.signs_with, "new\n")
+    elif what == "--sign-with":
+        unlink(cfg.signs_with)
     os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
     u = f"{cfg.unit_dir}/{UNIT}"
     if _read(u) != unit_text():
@@ -1111,11 +1201,15 @@ def install(cfg, opts):
     _run(["systemctl", "enable", "-q", UNIT])
     if _run(["systemctl", "restart", UNIT]).returncode != 0:   # it may run a new pvebreakglass now
         raise SetupError(f"{done}, but {UNIT} didn't start (systemctl status {UNIT})")
-    fp = _run(["ssh-keygen", "-lf", cfg.ca + ".pub"]).stdout.split()
-    print(f"{os.uname().nodename}: {done}; CA {fp[1] if len(fp) > 1 else '?'}; {UNIT} running")
+    signs = signing_ca(cfg)
+    other = "" if len(ca_pubs) < 2 else f" (signs; {fingerprint(cfg.ca if signs == cfg.new_ca else cfg.new_ca)} is " \
+        "trusted too)"
+    print(f"{os.uname().nodename}: {done}; CA {fingerprint(signs)}{other}; {UNIT} running")
+    if what in ("--new-ca", "--drop-ca"):
+        print("Now run `pvebreakglass install` on every other node: each trusts what it did until then")
 
 
-USAGE = ("usage: pvebreakglass enrol | install [--create-ca [--ca-type TYPE]] | status | watch-root | "
+USAGE = (f"usage: pvebreakglass enrol | install {INSTALL} | status | watch-root | "
          "sign [--as NAME | --relay] | check-code WHAT")
 
 

@@ -213,9 +213,13 @@ for i in "${!nodes[@]}"; do
   fi
   (( i )) || ca0=$(sed -n 's/^CA: //p' <<< "$out")
   takes=$(sed -n 's/^CA types sshd takes: //p' <<< "$out")
-  if (( create )); then want=${ca_type:-rsa}; else want=$(sed -n 's/^CA type: //p' <<< "$out"); fi
-  if [[ -n $want && " $takes " != *" $want "* ]]; then
-    echo "$n: its sshd doesn't take a CA of type $want (it takes: ${takes:-?})"; fail=1; continue
+  if (( create )); then want=${ca_type:-rsa}; else want=$(sed -nE 's/^(Second )?CA type: //p' <<< "$out"); fi
+  bad=""
+  while read -r w; do   # two while the CA is being rotated
+    [[ -z $w || " $takes " == *" $w "* ]] || bad=$w
+  done <<< "$want"
+  if [[ -n $bad ]]; then
+    echo "$n: its sshd doesn't take a CA of type $bad (it takes: ${takes:-?})"; fail=1; continue
   fi
   echo "$n: config accepted"
 done
@@ -363,7 +367,7 @@ for i in "${!nodes[@]}"; do
   p=""
   [[ -n $ca && $ca != none* ]] || p+="; no CA"
   [[ $ca == "$ca0" ]] || p+="; a different CA from ${nodes[0]}'s"
-  [[ $trust == "this CA" ]] || p+="; sshd trust: ${trust:-?}"
+  [[ $trust == "this CA" || $trust == "this CA and the second" ]] || p+="; sshd trust: ${trust:-?}"
   [[ $watch == active ]] || p+="; watcher: ${watch:-?}"
   [[ $cfg == "$cfg0" ]] || p+="; a different config from ${nodes[0]}'s"
   if [[ -n $p ]]; then
