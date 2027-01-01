@@ -1089,9 +1089,8 @@ shows the new version. Keep the nodes on the same release. Anything else a relea
 first.
 
 - **0.8.0:** `bg.sh` makes a P-384 throwaway key by default, not an Ed25519 one ([Key types](#key-types) says why).
-  Not yet tried through `bg.sh` on a Proxmox VE node: P-384 client keys worked on one when a script asked for them
-  ([Tested with](#tested-with)). Nodes on 0.7.0 work with it as they are; upgrading them brings one fix, the first
-  below. What's different, and what to do:
+  That was tested on a real cluster, the `install` fix below in CI only ([Tested with](#tested-with)). Nodes on 0.7.0
+  work with it as they are; upgrading them brings that one fix. What's different, and what to do:
   - **`install` starts the login watcher however often it's run.** A sixth `install` on a node within 10 seconds used to
     fail and leave the watcher stopped, so logins there weren't announced until the next `install`.
   - **Upgrade every node to 0.7.0 or later before the client.** An older node refuses a P-384 key, though without
@@ -1184,6 +1183,10 @@ machine (`.github/workflows/openssh.yml`). For each type, `install` makes a real
 real throwaway key of the same type and logs in to that machine's sshd as root with it, and the login is announced.
 Neither type has been tested on a Proxmox VE node. `mldsa44-ed25519` was also tried by hand with OpenSSH 10.6p1's
 `ssh-keygen` and sshd, where a CA of that type has to be allowed in `CASignatureAlgorithms`.
+
+**0.8.0 on Proxmox VE 9.3,** a cluster of four nodes with an Ed25519 CA, on 1 January 2027: upgraded from 0.7.0, then
+`bg.sh` with no key type set got a certificate for a P-384 key through a relay and logged in as root on every node, each
+login announced. The watcher fix was tested in CI only, with the real systemd.
 
 **0.7.0 on Proxmox VE 9.3** (OpenSSH 10.0p2), on 31 December 2026 and 1 January 2027:
 
